@@ -6,7 +6,7 @@
   <title>Kinetics TreeGrid — Precision Forestry Measurement</title>
   <meta name="description" content="Kinetics TreeGrid is an Android app for foresters and arborists. Measure DBH, detect tree branches with AR, and calculate tree diameter with your phone camera." />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=2.0" />
+  <link rel="stylesheet" href="style.css?v=3.0" />
 </head>
 <body>
 
@@ -65,9 +65,9 @@
               <line x1="110" y1="250" x2="105" y2="100" stroke="#58a6ff" stroke-width="1" stroke-dasharray="4 4" opacity="0.6"/>
               
               <!-- Branches as circuit paths -->
-              <path d="M100 160 L140 120 L150 90" stroke="#58a6ff" stroke-width="3" stroke-linecap="round" fill="none" filter="url(#neon-glow)"/>
-              <path d="M100 130 L60 90 L40 70" stroke="#58a6ff" stroke-width="3" stroke-linecap="round" fill="none" filter="url(#neon-glow)"/>
-              <path d="M100 110 L120 70" stroke="#58a6ff" stroke-width="2" stroke-linecap="round" fill="none" filter="url(#neon-glow)"/>
+              <path class="tree-branch" d="M100 160 L140 120 L150 90" stroke="#58a6ff" stroke-width="3" stroke-linecap="round" fill="none" filter="url(#neon-glow)"/>
+              <path class="tree-branch" d="M100 130 L60 90 L40 70" stroke="#58a6ff" stroke-width="3" stroke-linecap="round" fill="none" filter="url(#neon-glow)"/>
+              <path class="tree-branch" d="M100 110 L120 70" stroke="#58a6ff" stroke-width="2" stroke-linecap="round" fill="none" filter="url(#neon-glow)"/>
               <path d="M100 100 L80 60" stroke="#58a6ff" stroke-width="2" stroke-linecap="round" fill="none" filter="url(#neon-glow)"/>
               
               <!-- Leaves as floating data nodes / polygons -->
@@ -86,10 +86,28 @@
               <circle cx="140" cy="120" r="3" fill="#d29922" filter="url(#neon-glow)"/>
               <circle cx="100" cy="160" r="4" fill="#d29922" filter="url(#neon-glow)"/>
               <circle cx="100" cy="130" r="4" fill="#d29922" filter="url(#neon-glow)"/>
+              <circle cx="150" cy="90" r="3" fill="#2ea043" filter="url(#neon-glow)"/>
+              <circle cx="40" cy="70" r="3" fill="#2ea043" filter="url(#neon-glow)"/>
+              <circle cx="120" cy="70" r="2" fill="#2ea043" filter="url(#neon-glow)"/>
               
               <!-- Connecting Grid lines -->
               <line x1="40" y1="50" x2="100" y2="20" stroke="rgba(255,255,255,0.2)" stroke-width="1" stroke-dasharray="2 2"/>
               <line x1="150" y1="70" x2="100" y2="20" stroke="rgba(255,255,255,0.2)" stroke-width="1" stroke-dasharray="2 2"/>
+            </svg>
+          </div>
+
+          <div class="parallax-road" id="parallax-road">
+            <!-- Neon Highway SVG -->
+            <svg viewBox="0 0 200 250" xmlns="http://www.w3.org/2000/svg">
+              <!-- Highway Base -->
+              <path d="M40 250 L160 250 L105 100 L95 100 Z" fill="#58a6ff" filter="url(#neon-glow)" opacity="0.6"/>
+              
+              <!-- Center Dashed Lines (animated) -->
+              <line class="road-lines" x1="100" y1="250" x2="100" y2="100" stroke="#fff" stroke-width="2" stroke-dasharray="8 8" opacity="0.8"/>
+              
+              <!-- Glowing Edge lines -->
+              <line x1="40" y1="250" x2="95" y2="100" stroke="#58a6ff" stroke-width="3" filter="url(#neon-glow)"/>
+              <line x1="160" y1="250" x2="105" y2="100" stroke="#58a6ff" stroke-width="3" filter="url(#neon-glow)"/>
             </svg>
           </div>
         </div>
@@ -103,14 +121,15 @@
     <!-- NAV -->
     <nav class="nav">
       <div class="nav-inner">
-        <div class="nav-brand">
-          <span class="nav-logo">🌳</span>
-          <span class="nav-name">TreeGrid</span>
-        </div>
+        <a href="#" class="logo">
+          <svg width="20" height="24" viewBox="0 0 24 24" fill="var(--green)"><path d="M12 2L3 8V16L12 22L21 16V8L12 2ZM12 4L19 8V15L12 19L5 15V8L12 4Z"/></svg>
+          TreeGrid
+        </a>
         <ul class="nav-links">
           <li><a href="#features">Features</a></li>
-          <li><a href="#how-it-works">How it works</a></li>
+          <li><a href="#how">How it works</a></li>
           <li><a href="#install">Install</a></li>
+          <li><a href="#" id="theme-toggle" class="theme-toggle">☀️</a></li>
           <li><a href="https://github.com/AnantHejib/TREE-GRID" target="_blank" class="btn btn-outline">GitHub</a></li>
         </ul>
       </div>
@@ -262,9 +281,34 @@ cd TREE-GRID
       <p class="footer-copy">© 2026 Kinetic Foundry. All rights reserved.</p>
     </div>
   </footer>
+
+    <section id="contact" class="install">
+      <div class="container">
+        <h2 class="section-title">Get in Touch</h2>
+        <p class="section-sub">Have questions or want to contribute? Send us a message.</p>
+        
+        <div class="contact-card install-card">
+          <form class="contact-form">
+            <div class="form-group">
+              <label>Name</label>
+              <input type="text" placeholder="Your Name">
+            </div>
+            <div class="form-group">
+              <label>Email</label>
+              <input type="email" placeholder="you@example.com">
+            </div>
+            <div class="form-group">
+              <label>Message</label>
+              <textarea rows="4" placeholder="How can we help?"></textarea>
+            </div>
+            <button type="submit" class="btn btn-primary" style="width:100%;">Send Message</button>
+          </form>
+        </div>
+      </div>
+    </section>
   
   </div> <!-- END SCROLLING CONTENT LAYER -->
 
-  <script src="main.js?v=3.0"></script>
+  <script src="main.js?v=4.0"></script>
 </body>
 </html>

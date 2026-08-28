@@ -47,7 +47,25 @@ const visualContainer = document.getElementById('hero-visual');
 const phoneElement = document.getElementById('phone-element');
 const cameraHud = document.getElementById('camera-hud');
 const treeElement = document.getElementById('parallax-tree');
+const roadElement = document.getElementById('parallax-road');
 let ticking = false;
+
+// ── Theme Toggle ──
+const themeToggle = document.getElementById('theme-toggle');
+if (themeToggle) {
+  const currentTheme = localStorage.getItem('theme');
+  if (currentTheme === 'light') {
+    document.body.classList.add('light-theme');
+    themeToggle.textContent = '🌙';
+  }
+  themeToggle.addEventListener('click', (e) => {
+    e.preventDefault();
+    document.body.classList.toggle('light-theme');
+    const isLight = document.body.classList.contains('light-theme');
+    themeToggle.textContent = isLight ? '🌙' : '☀️';
+    localStorage.setItem('theme', isLight ? 'light' : 'dark');
+  });
+}
 
 window.addEventListener('scroll', () => {
   if (!ticking) {
@@ -98,18 +116,24 @@ function updateTimeline() {
     phoneBg.style.opacity = frameOpacity;
   }
   
-  // Neon Tree Scale Up (Starts at 20%, peaks at 100%)
-  if (treeElement) {
+  // Neon Tree Scale Up & Road Morph (Starts at 20%, peaks at 100%)
+  if (treeElement && roadElement) {
     const treeProgress = Math.max(0, (progress - 0.2) * 1.25);
     
-    // Make the tree turn MASSIVE as we go down
+    // Make them turn MASSIVE as we go down
     const s = 0.6 + (treeProgress * 12); 
-    
-    // The tree itself should also fade in early, then stay solid
-    treeElement.style.opacity = progress > 0.05 ? Math.min(progress * 3, 1) : 0;
-    
-    // We remove translateZ to prevent 3D clipping when it gets this large
     treeElement.style.transform = `translateX(-50%) scale(${s})`;
+    roadElement.style.transform = `translateX(-50%) scale(${s})`;
+    
+    // Crossfade Tree to Road when nearing bottom
+    if (progress < 0.8) {
+      treeElement.style.opacity = progress > 0.05 ? Math.min(progress * 3, 1) : 0;
+      roadElement.style.opacity = 0;
+    } else {
+      const morphProgress = Math.min(1, Math.max(0, (progress - 0.8) * 10)); // 0.8 to 0.9
+      treeElement.style.opacity = 1 - morphProgress;
+      roadElement.style.opacity = morphProgress;
+    }
   }
 }
 
