@@ -97,17 +97,31 @@
           </div>
 
           <div class="parallax-road" id="parallax-road">
-            <!-- Neon Highway SVG -->
             <svg viewBox="0 0 200 250" xmlns="http://www.w3.org/2000/svg">
-              <!-- Highway Base -->
-              <path d="M40 250 L160 250 L105 100 L95 100 Z" fill="#58a6ff" filter="url(#neon-glow)" opacity="0.6"/>
               
-              <!-- Center Dashed Lines (animated) -->
-              <line class="road-lines" x1="100" y1="250" x2="100" y2="100" stroke="#fff" stroke-width="2" stroke-dasharray="8 8" opacity="0.8"/>
-              
-              <!-- Glowing Edge lines -->
-              <line x1="40" y1="250" x2="95" y2="100" stroke="#58a6ff" stroke-width="3" filter="url(#neon-glow)"/>
-              <line x1="160" y1="250" x2="105" y2="100" stroke="#58a6ff" stroke-width="3" filter="url(#neon-glow)"/>
+              <!-- Reality Layer (Fades in at the very end) -->
+              <g id="reality-layer" opacity="0">
+                <!-- Terrain Background -->
+                <path d="M-500 250 L700 250 L700 -500 L-500 -500 Z" fill="var(--green)" opacity="0.3"/>
+                <!-- Solid Asphalt -->
+                <path d="M40 250 L160 250 L120 170 L150 110 L90 50 Z" fill="#30363d" opacity="0.95"/>
+                <!-- Realistic Lines -->
+                <polyline points="100,250 80,170 120,110 90,50" stroke="#ffffff" stroke-width="3" stroke-dasharray="10 10" fill="none"/>
+                <polyline points="40,250 60,170 90,110 70,50" stroke="#ffffff" stroke-width="2" fill="none"/>
+                <polyline points="160,250 140,170 170,110 150,50" stroke="#ffffff" stroke-width="2" fill="none"/>
+              </g>
+
+              <!-- VR Layer (Fades in from tree, then fades out to Reality) -->
+              <g id="vr-layer">
+                <!-- Neon ZigZag Base -->
+                <path d="M40 250 L160 250 L120 170 L150 110 L90 50 Z" fill="#58a6ff" filter="url(#neon-glow)" opacity="0.5"/>
+                <!-- Center Dashed Lines (animated) -->
+                <polyline class="road-lines" points="100,250 80,170 120,110 90,50" stroke="#fff" stroke-width="2" stroke-dasharray="8 8" opacity="0.8" fill="none"/>
+                <!-- Glowing Edge lines -->
+                <polyline points="40,250 60,170 90,110 70,50" stroke="#58a6ff" stroke-width="3" filter="url(#neon-glow)" fill="none"/>
+                <polyline points="160,250 140,170 170,110 150,50" stroke="#58a6ff" stroke-width="3" filter="url(#neon-glow)" fill="none"/>
+              </g>
+
             </svg>
           </div>
         </div>
@@ -189,6 +203,11 @@
           <h3>Sensor Calibration</h3>
           <p>Full Brown-Conrady lens distortion model (k1, k2, p1, p2) for accurate undistortion and measurement.</p>
         </div>
+        <div class="feature-card">
+          <div class="feature-icon">📡</div>
+          <h3>TreePod Integration</h3>
+          <p>Connect to the TreePod ESP32 via Wi-Fi or Bluetooth. Read real-time serial monitor data directly on the in-app dashboard.</p>
+        </div>
       </div>
     </div>
   </section>
@@ -266,49 +285,44 @@ cd TREE-GRID
     </div>
   </section>
 
+  <!-- CONTACT -->
+  <section id="contact" class="install">
+    <div class="container">
+      <h2 class="section-title">Get in Touch</h2>
+      <p class="section-sub">Have questions or want to contribute? Send us a message.</p>
+      
+      <div class="contact-card install-card">
+        <form class="contact-form">
+          <div class="form-group">
+            <label>Name</label>
+            <input type="text" placeholder="Your Name">
+          </div>
+          <div class="form-group">
+            <label>Email</label>
+            <input type="email" placeholder="you@example.com">
+          </div>
+          <div class="form-group">
+            <label>Message</label>
+            <textarea rows="4" placeholder="How can we help?"></textarea>
+          </div>
+          <button type="submit" class="btn btn-primary" style="width:100%;">Send Message</button>
+        </form>
+      </div>
+    </div>
+  </section>
+
   <!-- FOOTER -->
   <footer class="footer">
-    <div class="container footer-inner">
-      <div class="footer-brand">
-        <span class="nav-logo">🌳</span>
-        <span>Kinetics TreeGrid</span>
-      </div>
-      <p class="footer-links">
-        <a href="https://github.com/AnantHejib/TREE-GRID" target="_blank">GitHub</a> ·
-        <a href="https://github.com/AnantHejib/TREE-GRID/blob/main/LICENSE" target="_blank">MIT License</a> ·
-        <a href="https://github.com/AnantHejib/TREE-GRID/issues" target="_blank">Report Issue</a>
+    <div class="container">
+      <p class="footer-copy">
+        Designed with 🌳 by <a href="https://github.com/AnantHejib">Anant Hejib</a>
       </p>
       <p class="footer-copy">© 2026 Kinetic Foundry. All rights reserved.</p>
     </div>
   </footer>
-
-    <section id="contact" class="install">
-      <div class="container">
-        <h2 class="section-title">Get in Touch</h2>
-        <p class="section-sub">Have questions or want to contribute? Send us a message.</p>
-        
-        <div class="contact-card install-card">
-          <form class="contact-form">
-            <div class="form-group">
-              <label>Name</label>
-              <input type="text" placeholder="Your Name">
-            </div>
-            <div class="form-group">
-              <label>Email</label>
-              <input type="email" placeholder="you@example.com">
-            </div>
-            <div class="form-group">
-              <label>Message</label>
-              <textarea rows="4" placeholder="How can we help?"></textarea>
-            </div>
-            <button type="submit" class="btn btn-primary" style="width:100%;">Send Message</button>
-          </form>
-        </div>
-      </div>
-    </section>
   
   </div> <!-- END SCROLLING CONTENT LAYER -->
 
-  <script src="main.js?v=4.0"></script>
+  <script src="main.js?v=5.0"></script>
 </body>
 </html>

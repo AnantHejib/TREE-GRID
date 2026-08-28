@@ -87,20 +87,18 @@ function updateTimeline() {
   // The visual container placement
   const isMobile = window.innerWidth <= 768;
   if (isMobile) {
-    // On mobile, stay centered behind the text
     visualContainer.style.left = `50%`;
   } else {
-    // On desktop, stays firmly on the right side: left: 70% -> left: 80%
-    const containerLeft = 70 + (progress * 10);
+    // Phone sweeps dynamically across the screen
+    const driftX = Math.sin(progress * Math.PI * 2) * 10; 
+    const containerLeft = 75 + driftX;
     visualContainer.style.left = `${containerLeft}%`;
   }
   
-  // Phone Rotation
-  // 0% -> 30%: Tilts back
-  // 30% -> 100%: Keeps tilting slightly
-  const rX = 10 + progress * 50; 
-  const rY = -15 + progress * 20;
-  const rZ = 5 - progress * 10;
+  // Phone Rotation: Free floating 3D effect!
+  const rX = 10 + progress * 50 + Math.sin(progress * Math.PI * 4) * 15; 
+  const rY = -15 + progress * 20 + Math.cos(progress * Math.PI * 3) * 20;
+  const rZ = 5 - progress * 10 + Math.sin(progress * Math.PI * 2) * 5;
   phoneElement.style.transform = `rotateX(${rX}deg) rotateY(${rY}deg) rotateZ(${rZ}deg)`;
   
   // HUD Fade out (Starts at 30%, gone by 60%)
@@ -116,23 +114,36 @@ function updateTimeline() {
     phoneBg.style.opacity = frameOpacity;
   }
   
-  // Neon Tree Scale Up & Road Morph (Starts at 20%, peaks at 100%)
+  // VR to Reality Morph (Starts at 20%, peaks at 100%)
   if (treeElement && roadElement) {
     const treeProgress = Math.max(0, (progress - 0.2) * 1.25);
-    
-    // Make them turn MASSIVE as we go down
     const s = 0.6 + (treeProgress * 12); 
     treeElement.style.transform = `translateX(-50%) scale(${s})`;
     roadElement.style.transform = `translateX(-50%) scale(${s})`;
     
-    // Crossfade Tree to Road when nearing bottom
-    if (progress < 0.8) {
+    const vrLayer = document.getElementById('vr-layer');
+    const realityLayer = document.getElementById('reality-layer');
+    
+    // Phase 1: VR Tree (0 to 0.6)
+    // Phase 2: VR Tree -> VR ZigZag Road (0.6 to 0.8)
+    // Phase 3: VR ZigZag Road -> Reality Road (0.8 to 1.0)
+    if (progress < 0.6) {
       treeElement.style.opacity = progress > 0.05 ? Math.min(progress * 3, 1) : 0;
       roadElement.style.opacity = 0;
-    } else {
-      const morphProgress = Math.min(1, Math.max(0, (progress - 0.8) * 10)); // 0.8 to 0.9
+      if (vrLayer) vrLayer.style.opacity = 1;
+      if (realityLayer) realityLayer.style.opacity = 0;
+    } else if (progress < 0.8) {
+      const morphProgress = (progress - 0.6) / 0.2; // 0 to 1
       treeElement.style.opacity = 1 - morphProgress;
       roadElement.style.opacity = morphProgress;
+      if (vrLayer) vrLayer.style.opacity = 1;
+      if (realityLayer) realityLayer.style.opacity = 0;
+    } else {
+      treeElement.style.opacity = 0;
+      roadElement.style.opacity = 1;
+      const realityProgress = (progress - 0.8) / 0.2; // 0 to 1
+      if (vrLayer) vrLayer.style.opacity = 1 - realityProgress;
+      if (realityLayer) realityLayer.style.opacity = realityProgress;
     }
   }
 }
