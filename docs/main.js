@@ -66,9 +66,9 @@ function updateTimeline() {
   const maxScroll = document.body.scrollHeight - window.innerHeight;
   const progress = Math.max(0, Math.min(window.scrollY / maxScroll, 1));
   
-  // The visual container moves from Center to Right
-  // left: 50% -> left: 75%
-  const containerLeft = 50 + (progress * 25);
+  // The visual container stays firmly on the right side
+  // left: 70% -> left: 80%
+  const containerLeft = 70 + (progress * 10);
   visualContainer.style.left = `${containerLeft}%`;
   
   // Phone Rotation

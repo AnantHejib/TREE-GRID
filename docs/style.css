@@ -64,7 +64,7 @@ a { color: var(--green); text-decoration: none; }
 a:hover { text-decoration: underline; }
 
 /* ── Utility ── */
-.container { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+.container { max-width: 650px; margin: 0; margin-left: 5vw; padding: 0 24px; }
 .accent { color: var(--green); }
 
 /* ── Buttons ── */
@@ -123,9 +123,10 @@ a:hover { text-decoration: underline; }
   display: flex;
   align-items: center;
   min-height: 100vh;
-  max-width: 1080px; margin: 0 auto;
+  max-width: 650px; 
+  margin: 0;
+  margin-left: 5vw;
   padding: 80px 24px 80px;
-  /* Push content left to leave room for the fixed phone on right */
 }
 .hero-content {
   max-width: 500px;
@@ -308,8 +309,8 @@ h2 { font-size: clamp(24px, 3vw, 34px); font-weight: 800; margin-bottom: 8px; }
 /* Features grid */
 .features { padding: 120px 0; }
 .features-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  display: flex;
+  flex-direction: column;
   gap: 20px;
 }
 .feature-card {
@@ -364,7 +365,7 @@ h2 { font-size: clamp(24px, 3vw, 34px); font-weight: 800; margin-bottom: 8px; }
 
 /* Install */
 .install { padding: 120px 0; }
-.install-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.install-grid { display: flex; flex-direction: column; gap: 20px; }
 .install-card {
   background: rgba(22, 27, 34, 0.25); border: 1px solid rgba(255,255,255,0.1);
   border-radius: var(--radius); padding: 32px; 
