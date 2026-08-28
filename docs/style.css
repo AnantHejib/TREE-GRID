@@ -46,11 +46,27 @@ body {
   transition: background 0.3s, color 0.3s;
 }
 
+#bg-video {
+  position: fixed;
+  top: 0; left: 0;
+  width: 100vw; height: 100vh;
+  object-fit: cover;
+  z-index: -10;
+  will-change: filter, opacity;
+  opacity: 0.6;
+  filter: blur(8px) brightness(0.5);
+  transition: opacity 0.5s, filter 0.5s;
+}
+.light-theme #bg-video {
+  opacity: 0.5;
+  filter: blur(8px) brightness(1.0);
+}
+
 /* ── Liquid Glassmorphism Background ── */
 .liquid-bg {
-  position: fixed; inset: 0; z-index: -2;
-  overflow: hidden;
-  background: var(--bg);
+  position: fixed; inset: 0; z-index: -5;
+  overflow: hidden; pointer-events: none;
+  background: radial-gradient(circle at center, transparent 0%, var(--bg) 100%);
 }
 .blob {
   position: absolute;
@@ -303,7 +319,7 @@ a:hover { text-decoration: underline; }
 @keyframes scan { 0%,100% { top: 10%; opacity: 0; } 10% { opacity: 1; } 50% { top: 85%; opacity: .6; } 90% { opacity: 1; } }
 
 /* Parallax Tree */
-.parallax-tree, .parallax-road {
+.parallax-tree {
   position: absolute;
   bottom: 0px;
   left: 50%;
@@ -313,21 +329,6 @@ a:hover { text-decoration: underline; }
   pointer-events: none;
   opacity: 0;
   will-change: transform, opacity;
-}
-.parallax-road {
-  /* Road is initially hidden */
-  opacity: 0;
-  overflow: visible;
-}
-.parallax-road svg {
-  overflow: visible;
-}
-.road-lines {
-  animation: roadMove 2s linear infinite;
-}
-@keyframes roadMove {
-  from { stroke-dashoffset: 0; }
-  to { stroke-dashoffset: -16; }
 }
 .parallax-tree svg {
   width: 100%;

@@ -47,7 +47,7 @@ const visualContainer = document.getElementById('hero-visual');
 const phoneElement = document.getElementById('phone-element');
 const cameraHud = document.getElementById('camera-hud');
 const treeElement = document.getElementById('parallax-tree');
-const roadElement = document.getElementById('parallax-road');
+const bgVideo = document.getElementById('bg-video');
 let ticking = false;
 
 // ── Theme Toggle ──
@@ -114,37 +114,19 @@ function updateTimeline() {
     phoneBg.style.opacity = frameOpacity;
   }
   
-  // VR to Reality Morph (Starts at 20%, peaks at 100%)
-  if (treeElement && roadElement) {
+  // Cinematic Background Depth of Field
+  if (bgVideo) {
+    // Blur un-blurs as you scroll down
+    const blurAmount = Math.max(2, 12 - (progress * 15));
+    bgVideo.style.filter = `blur(${blurAmount}px) brightness(0.7)`;
+  }
+  
+  // Neon Tree standard subtle scale
+  if (treeElement) {
     const treeProgress = Math.max(0, (progress - 0.2) * 1.25);
-    const s = 0.6 + (treeProgress * 12); 
+    const s = 0.6 + (treeProgress * 1.5); // Very subtle scale, no massive zoom
     treeElement.style.transform = `translateX(-50%) scale(${s})`;
-    roadElement.style.transform = `translateX(-50%) scale(${s})`;
-    
-    const vrLayer = document.getElementById('vr-layer');
-    const realityLayer = document.getElementById('reality-layer');
-    
-    // Phase 1: VR Tree (0 to 0.6)
-    // Phase 2: VR Tree -> VR ZigZag Road (0.6 to 0.8)
-    // Phase 3: VR ZigZag Road -> Reality Road (0.8 to 1.0)
-    if (progress < 0.6) {
-      treeElement.style.opacity = progress > 0.05 ? Math.min(progress * 3, 1) : 0;
-      roadElement.style.opacity = 0;
-      if (vrLayer) vrLayer.style.opacity = 1;
-      if (realityLayer) realityLayer.style.opacity = 0;
-    } else if (progress < 0.8) {
-      const morphProgress = (progress - 0.6) / 0.2; // 0 to 1
-      treeElement.style.opacity = 1 - morphProgress;
-      roadElement.style.opacity = morphProgress;
-      if (vrLayer) vrLayer.style.opacity = 1;
-      if (realityLayer) realityLayer.style.opacity = 0;
-    } else {
-      treeElement.style.opacity = 0;
-      roadElement.style.opacity = 1;
-      const realityProgress = (progress - 0.8) / 0.2; // 0 to 1
-      if (vrLayer) vrLayer.style.opacity = 1 - realityProgress;
-      if (realityLayer) realityLayer.style.opacity = realityProgress;
-    }
+    treeElement.style.opacity = progress > 0.05 ? Math.min(progress * 3, 1) : 0;
   }
 }
 

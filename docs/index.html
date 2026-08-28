@@ -10,6 +10,11 @@
 </head>
 <body>
 
+  <!-- Cinematic Background Video -->
+  <video id="bg-video" autoplay loop muted playsinline>
+    <source src="https://assets.mixkit.co/videos/preview/mixkit-mysterious-forest-with-a-path-4089-large.mp4" type="video/mp4">
+  </video>
+
   <!-- LIQUID GLASSMORPHISM BACKGROUND -->
   <div class="liquid-bg">
     <div class="blob blob-1"></div>
@@ -93,35 +98,6 @@
               <!-- Connecting Grid lines -->
               <line x1="40" y1="50" x2="100" y2="20" stroke="rgba(255,255,255,0.2)" stroke-width="1" stroke-dasharray="2 2"/>
               <line x1="150" y1="70" x2="100" y2="20" stroke="rgba(255,255,255,0.2)" stroke-width="1" stroke-dasharray="2 2"/>
-            </svg>
-          </div>
-
-          <div class="parallax-road" id="parallax-road">
-            <svg viewBox="0 0 200 250" xmlns="http://www.w3.org/2000/svg">
-              
-              <!-- Reality Layer (Fades in at the very end) -->
-              <g id="reality-layer" opacity="0">
-                <!-- Terrain Background -->
-                <path d="M-500 250 L700 250 L700 -500 L-500 -500 Z" fill="var(--green)" opacity="0.3"/>
-                <!-- Solid Asphalt -->
-                <path d="M40 250 L160 250 L120 170 L150 110 L90 50 Z" fill="#30363d" opacity="0.95"/>
-                <!-- Realistic Lines -->
-                <polyline points="100,250 80,170 120,110 90,50" stroke="#ffffff" stroke-width="3" stroke-dasharray="10 10" fill="none"/>
-                <polyline points="40,250 60,170 90,110 70,50" stroke="#ffffff" stroke-width="2" fill="none"/>
-                <polyline points="160,250 140,170 170,110 150,50" stroke="#ffffff" stroke-width="2" fill="none"/>
-              </g>
-
-              <!-- VR Layer (Fades in from tree, then fades out to Reality) -->
-              <g id="vr-layer">
-                <!-- Neon ZigZag Base -->
-                <path d="M40 250 L160 250 L120 170 L150 110 L90 50 Z" fill="#58a6ff" filter="url(#neon-glow)" opacity="0.5"/>
-                <!-- Center Dashed Lines (animated) -->
-                <polyline class="road-lines" points="100,250 80,170 120,110 90,50" stroke="#fff" stroke-width="2" stroke-dasharray="8 8" opacity="0.8" fill="none"/>
-                <!-- Glowing Edge lines -->
-                <polyline points="40,250 60,170 90,110 70,50" stroke="#58a6ff" stroke-width="3" filter="url(#neon-glow)" fill="none"/>
-                <polyline points="160,250 140,170 170,110 150,50" stroke="#58a6ff" stroke-width="3" filter="url(#neon-glow)" fill="none"/>
-              </g>
-
             </svg>
           </div>
         </div>
@@ -323,6 +299,6 @@ cd TREE-GRID
   
   </div> <!-- END SCROLLING CONTENT LAYER -->
 
-  <script src="main.js?v=5.0"></script>
+  <script src="main.js?v=6.0"></script>
 </body>
 </html>
