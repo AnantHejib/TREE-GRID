@@ -98,15 +98,18 @@ function updateTimeline() {
     phoneBg.style.opacity = frameOpacity;
   }
   
-  // Neon Tree Scale Up & Pop Out (Starts at 20%, peaks at 100%)
+  // Neon Tree Scale Up (Starts at 20%, peaks at 100%)
   if (treeElement) {
     const treeProgress = Math.max(0, (progress - 0.2) * 1.25);
-    const tz = 40 + treeProgress * 300; // Pops out in Z
-    const s = 0.6 + treeProgress * 2.5; // Massive scale up
+    
+    // Make the tree turn MASSIVE as we go down
+    const s = 0.6 + (treeProgress * 12); 
     
     // The tree itself should also fade in early, then stay solid
     treeElement.style.opacity = progress > 0.05 ? Math.min(progress * 3, 1) : 0;
-    treeElement.style.transform = `translateX(-50%) translateZ(${tz}px) scale(${s})`;
+    
+    // We remove translateZ to prevent 3D clipping when it gets this large
+    treeElement.style.transform = `translateX(-50%) scale(${s})`;
   }
 }
 
