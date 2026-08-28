@@ -12,43 +12,13 @@
 </head>
 <body>
 
-  <!-- NAV -->
-  <nav class="nav">
-    <div class="nav-inner">
-      <div class="nav-brand">
-        <span class="nav-logo">🌳</span>
-        <span class="nav-name">Kinetics TreeGrid</span>
-      </div>
-      <ul class="nav-links">
-        <li><a href="#features">Features</a></li>
-        <li><a href="#how-it-works">How it works</a></li>
-        <li><a href="#install">Install</a></li>
-        <li><a href="https://github.com/AnantHejib/TREE-GRID" target="_blank" class="btn btn-outline">GitHub</a></li>
-      </ul>
-    </div>
-  </nav>
-
-  <!-- HERO -->
-  <section class="hero">
-    <div class="hero-content">
-      <span class="hero-badge">Open Source · Android</span>
-      <h1>Measure any tree.<br/><span class="accent">Right from your phone.</span></h1>
-      <p class="hero-sub">
-        Kinetics TreeGrid uses computer vision and AR overlays to measure
-        tree diameter (DBH), detect branches, and estimate timber volume —
-        no specialized equipment required.
-      </p>
-      <div class="hero-actions">
-        <a href="https://github.com/AnantHejib/TREE-GRID/releases" class="btn btn-primary" id="download-apk-btn">Download APK</a>
-        <a href="https://github.com/AnantHejib/TREE-GRID" class="btn btn-ghost" id="view-source-btn">View Source</a>
-      </div>
-      <p class="hero-note">Android 8.0+ · Free &amp; open source · MIT License</p>
-    </div>
-    <div class="hero-visual">
-      <div class="phone-mockup">
-        <div class="phone-bg"></div>
-        <div class="phone-screen">
-          <div class="camera-hud">
+  <!-- FIXED 3D UNIVERSE (Always on screen) -->
+  <div id="fixed-universe">
+    <div class="hero-visual" id="hero-visual">
+      <div class="phone-mockup" id="phone-element">
+        <div class="phone-bg" id="phone-bg"></div>
+        <div class="phone-screen" id="phone-screen">
+          <div class="camera-hud" id="camera-hud">
             <div class="hud-box trunk">
               <span class="hud-label">TRUNK</span>
               <div class="corner tl"></div>
@@ -72,26 +42,92 @@
             <div class="scanline"></div>
           </div>
           
-          <div class="parallax-tree">
+          <div class="parallax-tree" id="parallax-tree">
+            <!-- Neon Tech Tree SVG -->
             <svg viewBox="0 0 200 250" xmlns="http://www.w3.org/2000/svg">
-              <path d="M90 250 L110 250 L105 100 L95 100 Z" fill="#8B5A2B"/>
-              <path d="M100 160 L140 120" stroke="#8B5A2B" stroke-width="8" stroke-linecap="round"/>
-              <path d="M100 130 L60 90" stroke="#8B5A2B" stroke-width="6" stroke-linecap="round"/>
-              <circle cx="100" cy="80" r="50" fill="rgba(0, 201, 167, 0.9)"/>
-              <circle cx="60" cy="110" r="40" fill="rgba(45, 168, 102, 0.9)"/>
-              <circle cx="140" cy="100" r="45" fill="rgba(26, 122, 74, 0.9)"/>
-              <circle cx="100" cy="40" r="35" fill="rgba(0, 255, 180, 0.8)"/>
-              <path d="M60 80 L140 80 M80 40 L80 120 M120 40 L120 120" stroke="rgba(255,255,255,0.3)" stroke-width="1" fill="none" stroke-dasharray="4 4"/>
-              <circle cx="130" cy="60" r="4" fill="#ffb830"/>
-              <circle cx="80" cy="30" r="4" fill="#4d9eff"/>
-              <circle cx="50" cy="90" r="4" fill="#4d9eff"/>
-              <line x1="130" y1="60" x2="80" y2="30" stroke="rgba(255,255,255,0.5)" stroke-width="1" stroke-dasharray="2 2"/>
+              <defs>
+                <filter id="neon-glow" x="-50%" y="-50%" width="200%" height="200%">
+                  <feGaussianBlur stdDeviation="3" result="coloredBlur"/>
+                  <feMerge>
+                    <feMergeNode in="coloredBlur"/>
+                    <feMergeNode in="SourceGraphic"/>
+                  </feMerge>
+                </filter>
+              </defs>
+              <!-- Trunk as data streams -->
+              <path d="M95 250 L105 250 L102 100 L98 100 Z" fill="#58a6ff" filter="url(#neon-glow)" opacity="0.8"/>
+              <line x1="90" y1="250" x2="95" y2="100" stroke="#58a6ff" stroke-width="1" stroke-dasharray="4 4" opacity="0.6"/>
+              <line x1="110" y1="250" x2="105" y2="100" stroke="#58a6ff" stroke-width="1" stroke-dasharray="4 4" opacity="0.6"/>
+              
+              <!-- Branches as circuit paths -->
+              <path d="M100 160 L140 120 L150 90" stroke="#58a6ff" stroke-width="3" stroke-linecap="round" fill="none" filter="url(#neon-glow)"/>
+              <path d="M100 130 L60 90 L40 70" stroke="#58a6ff" stroke-width="3" stroke-linecap="round" fill="none" filter="url(#neon-glow)"/>
+              <path d="M100 110 L120 70" stroke="#58a6ff" stroke-width="2" stroke-linecap="round" fill="none" filter="url(#neon-glow)"/>
+              <path d="M100 100 L80 60" stroke="#58a6ff" stroke-width="2" stroke-linecap="round" fill="none" filter="url(#neon-glow)"/>
+              
+              <!-- Leaves as floating data nodes / polygons -->
+              <polygon points="100,20 120,40 100,60 80,40" fill="none" stroke="#2ea043" stroke-width="2" filter="url(#neon-glow)"/>
+              <polygon points="40,50 60,70 40,90 20,70" fill="none" stroke="#2ea043" stroke-width="2" filter="url(#neon-glow)"/>
+              <polygon points="150,70 170,90 150,110 130,90" fill="none" stroke="#2ea043" stroke-width="2" filter="url(#neon-glow)"/>
+              <polygon points="120,50 140,70 120,90 100,70" fill="none" stroke="#2ea043" stroke-width="1.5" filter="url(#neon-glow)"/>
+              <polygon points="80,50 100,70 80,90 60,70" fill="none" stroke="#2ea043" stroke-width="1.5" filter="url(#neon-glow)"/>
+              
+              <!-- Intersection dots (AR Nodes) -->
+              <circle cx="100" cy="20" r="3" fill="#d29922" filter="url(#neon-glow)"/>
+              <circle cx="40" cy="50" r="3" fill="#d29922" filter="url(#neon-glow)"/>
+              <circle cx="150" cy="70" r="3" fill="#d29922" filter="url(#neon-glow)"/>
+              <circle cx="100" cy="60" r="3" fill="#d29922" filter="url(#neon-glow)"/>
+              <circle cx="60" cy="90" r="3" fill="#d29922" filter="url(#neon-glow)"/>
+              <circle cx="140" cy="120" r="3" fill="#d29922" filter="url(#neon-glow)"/>
+              <circle cx="100" cy="160" r="4" fill="#d29922" filter="url(#neon-glow)"/>
+              <circle cx="100" cy="130" r="4" fill="#d29922" filter="url(#neon-glow)"/>
+              
+              <!-- Connecting Grid lines -->
+              <line x1="40" y1="50" x2="100" y2="20" stroke="rgba(255,255,255,0.2)" stroke-width="1" stroke-dasharray="2 2"/>
+              <line x1="150" y1="70" x2="100" y2="20" stroke="rgba(255,255,255,0.2)" stroke-width="1" stroke-dasharray="2 2"/>
             </svg>
           </div>
         </div>
       </div>
     </div>
-  </section>
+  </div>
+
+  <!-- SCROLLING CONTENT LAYER -->
+  <div id="content-layer">
+
+    <!-- NAV -->
+    <nav class="nav">
+      <div class="nav-inner">
+        <div class="nav-brand">
+          <span class="nav-logo">🌳</span>
+          <span class="nav-name">TreeGrid</span>
+        </div>
+        <ul class="nav-links">
+          <li><a href="#features">Features</a></li>
+          <li><a href="#how-it-works">How it works</a></li>
+          <li><a href="#install">Install</a></li>
+          <li><a href="https://github.com/AnantHejib/TREE-GRID" target="_blank" class="btn btn-outline">GitHub</a></li>
+        </ul>
+      </div>
+    </nav>
+
+    <!-- HERO -->
+    <section class="hero">
+      <div class="hero-content">
+        <span class="hero-badge">Open Source · Android</span>
+        <h1>Measure any tree.<br/><span class="accent">Right from your phone.</span></h1>
+        <p class="hero-sub">
+          Kinetics TreeGrid uses computer vision and AR overlays to measure
+          tree diameter (DBH), detect branches, and estimate timber volume —
+          no specialized equipment required.
+        </p>
+        <div class="hero-actions">
+          <a href="https://github.com/AnantHejib/TREE-GRID/releases" class="btn btn-primary" id="download-apk-btn">Download APK</a>
+          <a href="https://github.com/AnantHejib/TREE-GRID" class="btn btn-ghost" id="view-source-btn">View Source</a>
+        </div>
+        <p class="hero-note">Android 8.0+ · Free &amp; open source · MIT License</p>
+      </div>
+    </section>
 
   <!-- FEATURES -->
   <section class="features" id="features">
@@ -221,6 +257,8 @@ cd TREE-GRID
       <p class="footer-copy">© 2026 Kinetic Foundry. All rights reserved.</p>
     </div>
   </footer>
+  
+  </div> <!-- END SCROLLING CONTENT LAYER -->
 
   <script src="main.js"></script>
 </body>

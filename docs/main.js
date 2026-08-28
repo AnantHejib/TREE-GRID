@@ -42,41 +42,67 @@ const style = document.createElement('style');
 style.textContent = '.visible { opacity: 1 !important; transform: none !important; }';
 document.head.appendChild(style);
 
-// ── 3D Parallax Effect ──
-const phoneMockup = document.querySelector('.phone-mockup');
-const treeElement = document.querySelector('.parallax-tree');
+// ── 3D Full-Page Scroll Timeline ──
+const visualContainer = document.getElementById('hero-visual');
+const phoneElement = document.getElementById('phone-element');
+const phoneScreen = document.getElementById('phone-screen');
+const treeElement = document.getElementById('parallax-tree');
 let ticking = false;
 
 window.addEventListener('scroll', () => {
-  if (!phoneMockup) return;
   if (!ticking) {
     window.requestAnimationFrame(() => {
-      updateParallax(window.scrollY);
+      updateTimeline();
       ticking = false;
     });
     ticking = true;
   }
 });
 
-function updateParallax(scrollY) {
-  const max = window.innerHeight * 0.8;
-  const progress = Math.min(scrollY / max, 1);
+function updateTimeline() {
+  if (!visualContainer) return;
   
-  // Phone tilts and straightens up as user scrolls down
-  const rX = 10 + progress * 40;   // 10 -> 50 deg
-  const rY = -15 + progress * 15;  // -15 -> 0 deg
-  const rZ = 5 - progress * 5;     // 5 -> 0 deg
+  // Calculate total scroll progress (0.0 to 1.0)
+  const maxScroll = document.body.scrollHeight - window.innerHeight;
+  const progress = Math.max(0, Math.min(window.scrollY / maxScroll, 1));
   
-  phoneMockup.style.transform = `rotateX(${rX}deg) rotateY(${rY}deg) rotateZ(${rZ}deg)`;
+  // The visual container moves from Center to Right
+  // left: 50% -> left: 75%
+  const containerLeft = 50 + (progress * 25);
+  visualContainer.style.left = `${containerLeft}%`;
   
+  // Phone Rotation
+  // 0% -> 30%: Tilts back
+  // 30% -> 100%: Keeps tilting slightly
+  const rX = 10 + progress * 50; 
+  const rY = -15 + progress * 20;
+  const rZ = 5 - progress * 10;
+  phoneElement.style.transform = `rotateX(${rX}deg) rotateY(${rY}deg) rotateZ(${rZ}deg)`;
+  
+  // Screen & HUD Fade out (Starts at 30%, gone by 60%)
+  const screenOpacity = progress < 0.3 ? 1 : Math.max(0, 1 - ((progress - 0.3) * 3.33));
+  if (phoneScreen) {
+    phoneScreen.style.opacity = screenOpacity;
+  }
+  
+  // Phone Frame Dissolve (Starts at 50%, gone by 80%)
+  const phoneBg = document.getElementById('phone-bg');
+  const frameOpacity = progress < 0.5 ? 1 : Math.max(0, 1 - ((progress - 0.5) * 3.33));
+  if (phoneBg) {
+    phoneBg.style.opacity = frameOpacity;
+  }
+  
+  // Neon Tree Scale Up & Pop Out (Starts at 20%, peaks at 100%)
   if (treeElement) {
-    // Tree scales up and pops out of the screen Z-axis
-    const tz = 40 + progress * 120;
-    const s = 0.6 + progress * 0.4;
-    treeElement.style.opacity = progress > 0.05 ? Math.min(progress * 2, 1) : 0;
+    const treeProgress = Math.max(0, (progress - 0.2) * 1.25);
+    const tz = 40 + treeProgress * 300; // Pops out in Z
+    const s = 0.6 + treeProgress * 2.5; // Massive scale up
+    
+    // The tree itself should also fade in early, then stay solid
+    treeElement.style.opacity = progress > 0.05 ? Math.min(progress * 3, 1) : 0;
     treeElement.style.transform = `translateX(-50%) translateZ(${tz}px) scale(${s})`;
   }
 }
 
-// Init on load
-updateParallax(window.scrollY);
+// Init
+updateTimeline();
