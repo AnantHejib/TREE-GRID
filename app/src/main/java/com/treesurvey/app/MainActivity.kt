@@ -1,0 +1,23 @@
+package com.treesurvey.app
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.navigation.compose.rememberNavController
+import com.treesurvey.app.ui.navigation.AppNavGraph
+import com.treesurvey.app.ui.theme.ThemeState
+import com.treesurvey.app.ui.theme.TreeSurveyTheme
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            TreeSurveyTheme(darkTheme = ThemeState.isDarkMode) {
+                val navController = rememberNavController()
+                AppNavGraph(navController = navController)
+            }
+        }
+    }
+}

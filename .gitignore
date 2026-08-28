@@ -1,0 +1,25 @@
+# Generated files
+.gradle/
+build/
+.kotlin/
+local.properties
+*.keystore
+*.jks
+
+# IDE
+.idea/
+*.iml
+*.iws
+*.ipr
+.DS_Store
+Thumbs.db
+
+# Android
+app/build/
+app/release/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# APK (release) — keep debug APK path in readme but not track it
+app/build/outputs/apk/release/

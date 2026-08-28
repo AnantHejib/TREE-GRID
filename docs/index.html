@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kinetics TreeGrid — Precision Forestry Measurement</title>
+  <meta name="description" content="Kinetics TreeGrid is an Android app for foresters and arborists. Measure DBH, detect tree branches with AR, and calculate tree diameter with your phone camera." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+  <!-- NAV -->
+  <nav class="nav">
+    <div class="nav-inner">
+      <div class="nav-brand">
+        <span class="nav-logo">🌳</span>
+        <span class="nav-name">Kinetics TreeGrid</span>
+      </div>
+      <ul class="nav-links">
+        <li><a href="#features">Features</a></li>
+        <li><a href="#how-it-works">How it works</a></li>
+        <li><a href="#install">Install</a></li>
+        <li><a href="https://github.com/AnantHejib/TREE-GRID" target="_blank" class="btn btn-outline">GitHub</a></li>
+      </ul>
+    </div>
+  </nav>
+
+  <!-- HERO -->
+  <section class="hero">
+    <div class="hero-content">
+      <span class="hero-badge">Open Source · Android</span>
+      <h1>Measure any tree.<br/><span class="accent">Right from your phone.</span></h1>
+      <p class="hero-sub">
+        Kinetics TreeGrid uses computer vision and AR overlays to measure
+        tree diameter (DBH), detect branches, and estimate timber volume —
+        no specialized equipment required.
+      </p>
+      <div class="hero-actions">
+        <a href="https://github.com/AnantHejib/TREE-GRID/releases" class="btn btn-primary" id="download-apk-btn">Download APK</a>
+        <a href="https://github.com/AnantHejib/TREE-GRID" class="btn btn-ghost" id="view-source-btn">View Source</a>
+      </div>
+      <p class="hero-note">Android 8.0+ · Free &amp; open source · MIT License</p>
+    </div>
+    <div class="hero-visual">
+      <div class="phone-mockup">
+        <div class="phone-screen">
+          <div class="camera-hud">
+            <div class="hud-box trunk">
+              <span class="hud-label">TRUNK</span>
+              <div class="corner tl"></div>
+              <div class="corner tr"></div>
+              <div class="corner bl"></div>
+              <div class="corner br"></div>
+              <div class="dbh-line"></div>
+            </div>
+            <div class="hud-box branch">
+              <span class="hud-label">BRANCH</span>
+              <div class="branch-dot d1"></div>
+              <div class="branch-dot d2"></div>
+              <div class="branch-dot d3"></div>
+            </div>
+            <div class="hud-chip dbh-chip">
+              DBH &nbsp;<strong>28.4 cm</strong>
+            </div>
+            <div class="hud-chip dist-chip">
+              3.5 m
+            </div>
+            <div class="scanline"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- FEATURES -->
+  <section class="features" id="features">
+    <div class="container">
+      <h2>Everything you need in the field</h2>
+      <p class="section-sub">No specialized hardware required. Works with any modern Android phone.</p>
+      <div class="features-grid">
+        <div class="feature-card">
+          <div class="feature-icon">📐</div>
+          <h3>DBH Measurement</h3>
+          <p>Calculate Diameter at Breast Height using pixel-level edge detection and cylinder-corrected geometry.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">🎯</div>
+          <h3>Two-Stage CV Detection</h3>
+          <p>Stage 1 detects the trunk. Stage 2 detects main branches nested inside — live on your camera feed.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">📏</div>
+          <h3>Diameter Formula</h3>
+          <p>α = atan(W/2f) → D = 2·Z·sin(α)/(1−sin(α)). Cylinder-corrected, not just a simple pinhole estimate.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">🌿</div>
+          <h3>Tree Height &amp; Crown</h3>
+          <p>Estimate tree height and crown spread from a single handheld measurement session.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">📊</div>
+          <h3>Session History</h3>
+          <p>Every measurement is saved locally. Review, export, and track your field sessions over time.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">🔧</div>
+          <h3>Sensor Calibration</h3>
+          <p>Full Brown-Conrady lens distortion model (k1, k2, p1, p2) for accurate undistortion and measurement.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- HOW IT WORKS -->
+  <section class="how-it-works" id="how-it-works">
+    <div class="container">
+      <h2>How it works</h2>
+      <p class="section-sub">A lightweight, on-device computer vision pipeline — no internet required.</p>
+      <div class="pipeline">
+        <div class="pipeline-step">
+          <div class="step-num">01</div>
+          <div class="step-content">
+            <h4>Camera Frame</h4>
+            <p>Open the DBH screen and point your phone at the tree trunk at roughly 3–5 m distance.</p>
+          </div>
+        </div>
+        <div class="pipeline-arrow">→</div>
+        <div class="pipeline-step">
+          <div class="step-num">02</div>
+          <div class="step-content">
+            <h4>Stage 1: Trunk Box</h4>
+            <p>Vertical edge density scan finds the outer trunk bounding box. Amber caliper line marks the DBH band at 1.3 m.</p>
+          </div>
+        </div>
+        <div class="pipeline-arrow">→</div>
+        <div class="pipeline-step">
+          <div class="step-num">03</div>
+          <div class="step-content">
+            <h4>Stage 2: Branch Box</h4>
+            <p>Diagonal gradient scan finds the main branch nested inside the trunk box, with fork junction and tip keypoints.</p>
+          </div>
+        </div>
+        <div class="pipeline-arrow">→</div>
+        <div class="pipeline-step">
+          <div class="step-num">04</div>
+          <div class="step-content">
+            <h4>Diameter Output</h4>
+            <p>Pixel width → physical diameter using your sensor distance and focal length. Result shown instantly in the HUD.</p>
+          </div>
+        </div>
+      </div>
+      <div class="formula-block">
+        <p class="formula-label">Cylinder-Corrected Diameter Formula</p>
+        <code>α = atan(W<sub>px</sub> / 2·f<sub>x</sub>)</code>
+        <code>D = 2 · Z · sin(α) / (1 − sin(α))</code>
+      </div>
+    </div>
+  </section>
+
+  <!-- INSTALL -->
+  <section class="install" id="install">
+    <div class="container">
+      <h2>Get the app</h2>
+      <div class="install-grid">
+        <div class="install-card">
+          <h3>📦 Download APK</h3>
+          <p>Grab the latest debug APK from GitHub Releases and sideload it on your Android device.</p>
+          <ol>
+            <li>Download <code>app-debug.apk</code> from <a href="https://github.com/AnantHejib/TREE-GRID/releases" target="_blank">Releases</a></li>
+            <li>Enable <em>Settings → Security → Install unknown apps</em></li>
+            <li>Open the APK and install</li>
+          </ol>
+          <a href="https://github.com/AnantHejib/TREE-GRID/releases" class="btn btn-primary" id="releases-link-btn">View Releases</a>
+        </div>
+        <div class="install-card">
+          <h3>🛠 Build from Source</h3>
+          <p>Clone the repo and build with Android Studio or Gradle.</p>
+          <pre><code>git clone https://github.com/AnantHejib/TREE-GRID.git
+cd TREE-GRID
+./gradlew assembleDebug</code></pre>
+          <p class="small">Requires JDK 21 · Android SDK API 35</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- FOOTER -->
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <span class="nav-logo">🌳</span>
+        <span>Kinetics TreeGrid</span>
+      </div>
+      <p class="footer-links">
+        <a href="https://github.com/AnantHejib/TREE-GRID" target="_blank">GitHub</a> ·
+        <a href="https://github.com/AnantHejib/TREE-GRID/blob/main/LICENSE" target="_blank">MIT License</a> ·
+        <a href="https://github.com/AnantHejib/TREE-GRID/issues" target="_blank">Report Issue</a>
+      </p>
+      <p class="footer-copy">© 2026 Kinetics Labs / Anant Hejib. All rights reserved.</p>
+    </div>
+  </footer>
+
+  <script src="main.js"></script>
+</body>
+</html>

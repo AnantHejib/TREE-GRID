@@ -1,0 +1,80 @@
+<resources>
+    <string name="app_name">Kinetics TreeGrid</string>
+
+    <!-- Connection -->
+    <string name="connect_title">Kinetics TreeGrid</string>
+    <string name="connect_scan_qr">Scan QR Label</string>
+    <string name="connect_enter_manual">Enter SSID Manually</string>
+    <string name="connect_demo_mode">Use Demo Mode</string>
+    <string name="connect_hint">Scan the QR code on your Sensor Pod or enter its Wi-Fi SSID</string>
+    <string name="connecting">Connecting…</string>
+    <string name="connected">Connected</string>
+    <string name="disconnected">Disconnected</string>
+
+    <!-- Device Check -->
+    <string name="device_check_title">Checking Sensor Pod</string>
+    <string name="check_camera">External Camera</string>
+    <string name="check_rangefinder">Rangefinder</string>
+    <string name="check_imu">IMU / Motion</string>
+    <string name="check_calibration">Calibration</string>
+    <string name="check_battery">Battery</string>
+    <string name="ready">Ready</string>
+    <string name="checking">Checking…</string>
+    <string name="failed">Failed</string>
+
+    <!-- Measurement Modes -->
+    <string name="mode_dbh">DBH</string>
+    <string name="mode_dbh_full">Diameter at Breast Height</string>
+    <string name="mode_height">Height</string>
+    <string name="mode_height_full">Tree Height</string>
+    <string name="mode_crown">Crown Width</string>
+    <string name="mode_crown_full">Crown Width</string>
+
+    <!-- DBH Screen -->
+    <string name="dbh_guidance_align">Align trunk in frame at 1.3 m height</string>
+    <string name="dbh_guidance_hold">Hold steady — acquiring range</string>
+    <string name="dbh_guidance_ready">Ready — press trigger</string>
+    <string name="dbh_processing">Processing image…</string>
+    <string name="dbh_result_title">DBH Result</string>
+    <string name="dbh_confidence">Confidence</string>
+    <string name="accept">Accept</string>
+    <string name="retake">Retake</string>
+
+    <!-- Height Screen -->
+    <string name="height_step1_title">Step 1: Lock Range</string>
+    <string name="height_step1_hint">Aim at a clear trunk point and press Capture</string>
+    <string name="height_step2_title">Step 2: Base Angle</string>
+    <string name="height_step2_hint">Aim at the tree base and press Capture</string>
+    <string name="height_step3_title">Step 3: Top Angle</string>
+    <string name="height_step3_hint">Aim at the highest visible top and press Capture</string>
+    <string name="height_result_title">Height Result</string>
+
+    <!-- Crown Screen -->
+    <string name="crown_step1_title">Step 1: Lock Distance</string>
+    <string name="crown_step1_hint">Aim at trunk and press Capture to lock horizontal distance</string>
+    <string name="crown_step2_title">Step 2: Left Edge</string>
+    <string name="crown_step2_hint">Aim at left crown edge and press Set Left</string>
+    <string name="crown_step3_title">Step 3: Right Edge</string>
+    <string name="crown_step3_hint">Sweep to right crown edge and press Set Right</string>
+    <string name="crown_result_title">Crown Width Result</string>
+
+    <!-- History -->
+    <string name="history_title">Measurement History</string>
+    <string name="history_empty">No measurements yet</string>
+
+    <!-- Units -->
+    <string name="unit_cm">cm</string>
+    <string name="unit_m">m</string>
+    <string name="unit_percent">%%</string>
+
+    <!-- Common -->
+    <string name="range_label">Range</string>
+    <string name="battery_label">Battery</string>
+    <string name="quality_label">Quality</string>
+    <string name="motion_label">Motion</string>
+    <string name="cancel">Cancel</string>
+    <string name="capture">Capture</string>
+    <string name="proceed">Proceed</string>
+    <string name="error_generic">An error occurred. Please retake.</string>
+    <string name="sensor_status_bar">%1$s · %2$s · %3$d%%</string>
+</resources>

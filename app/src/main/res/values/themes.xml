@@ -1,0 +1,7 @@
+<resources>
+    <!-- Base application theme (pure Compose app) -->
+    <style name="Theme.TreeSurveyApp" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#090E0D</item>
+        <item name="android:navigationBarColor">#090E0D</item>
+    </style>
+</resources>
