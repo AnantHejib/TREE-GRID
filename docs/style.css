@@ -398,10 +398,17 @@ h2 { font-size: clamp(24px, 3vw, 34px); font-weight: 800; margin-bottom: 8px; }
 
 /* Responsive */
 @media (max-width: 768px) {
-  .hero { grid-template-columns: 1fr; padding: 48px 24px; }
-  .hero-visual { display: flex; justify-content: center; }
+  .container { max-width: 100%; margin: 0; padding: 0 16px; }
+  .hero { max-width: 100%; margin: 0; padding: 48px 16px; justify-content: center; }
+  .hero-content { background: rgba(13, 17, 23, 0.7); backdrop-filter: blur(30px); -webkit-backdrop-filter: blur(30px); }
+  
+  /* Fix pipeline arrow for mobile */
   .pipeline { flex-direction: column; }
   .pipeline-arrow { transform: rotate(90deg); align-self: flex-start; margin-left: 20px; }
+  
   .install-grid { grid-template-columns: 1fr; }
   .nav-links li:not(:last-child) { display: none; }
+  
+  /* Phone visual stays behind text on mobile */
+  #fixed-universe { opacity: 0.6; }
 }

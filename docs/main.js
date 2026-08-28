@@ -66,10 +66,16 @@ function updateTimeline() {
   const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
   const progress = Math.max(0, Math.min(window.scrollY / maxScroll, 1));
   
-  // The visual container stays firmly on the right side
-  // left: 70% -> left: 80%
-  const containerLeft = 70 + (progress * 10);
-  visualContainer.style.left = `${containerLeft}%`;
+  // The visual container placement
+  const isMobile = window.innerWidth <= 768;
+  if (isMobile) {
+    // On mobile, stay centered behind the text
+    visualContainer.style.left = `50%`;
+  } else {
+    // On desktop, stays firmly on the right side: left: 70% -> left: 80%
+    const containerLeft = 70 + (progress * 10);
+    visualContainer.style.left = `${containerLeft}%`;
+  }
   
   // Phone Rotation
   // 0% -> 30%: Tilts back
