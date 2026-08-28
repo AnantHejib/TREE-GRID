@@ -45,7 +45,7 @@ document.head.appendChild(style);
 // ── 3D Full-Page Scroll Timeline ──
 const visualContainer = document.getElementById('hero-visual');
 const phoneElement = document.getElementById('phone-element');
-const phoneScreen = document.getElementById('phone-screen');
+const cameraHud = document.getElementById('camera-hud');
 const treeElement = document.getElementById('parallax-tree');
 let ticking = false;
 
@@ -63,7 +63,7 @@ function updateTimeline() {
   if (!visualContainer) return;
   
   // Calculate total scroll progress (0.0 to 1.0)
-  const maxScroll = document.body.scrollHeight - window.innerHeight;
+  const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
   const progress = Math.max(0, Math.min(window.scrollY / maxScroll, 1));
   
   // The visual container stays firmly on the right side
@@ -79,10 +79,10 @@ function updateTimeline() {
   const rZ = 5 - progress * 10;
   phoneElement.style.transform = `rotateX(${rX}deg) rotateY(${rY}deg) rotateZ(${rZ}deg)`;
   
-  // Screen & HUD Fade out (Starts at 30%, gone by 60%)
-  const screenOpacity = progress < 0.3 ? 1 : Math.max(0, 1 - ((progress - 0.3) * 3.33));
-  if (phoneScreen) {
-    phoneScreen.style.opacity = screenOpacity;
+  // HUD Fade out (Starts at 30%, gone by 60%)
+  const hudOpacity = progress < 0.3 ? 1 : Math.max(0, 1 - ((progress - 0.3) * 3.33));
+  if (cameraHud) {
+    cameraHud.style.opacity = hudOpacity;
   }
   
   // Phone Frame Dissolve (Starts at 50%, gone by 80%)
