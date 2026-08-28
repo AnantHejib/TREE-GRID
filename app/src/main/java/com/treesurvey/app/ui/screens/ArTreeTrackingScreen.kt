@@ -2,6 +2,7 @@ package com.treesurvey.app.ui.screens
 
 import android.graphics.PointF
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
@@ -45,6 +46,7 @@ import com.treesurvey.app.domain.YoloTreeDetector
 import com.treesurvey.app.ui.theme.*
 import com.treesurvey.app.ui.viewmodels.ArTreeViewModel
 import kotlinx.coroutines.delay
+import java.util.concurrent.Executors
 
 @Composable
 fun ArTreeTrackingScreen(
@@ -75,25 +77,69 @@ fun ArTreeTrackingScreen(
         }
     }
 
+    val sensorDistance = if (telemetry.rangeValid && telemetry.rangeM > 0f) telemetry.rangeM
+                         else manualDistance
+    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(BgDeep)
     ) {
-        // ── 1. Live Phone Camera Preview Layer ──────────────────────────────────
+        // ── 1. Live Phone Camera Preview + Real-Time Frame Analysis ───────────────────
         AndroidView(
             factory = { ctx ->
                 val previewView = PreviewView(ctx)
                 val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
                 cameraProviderFuture.addListener({
                     val cameraProvider = cameraProviderFuture.get()
+                    val previewW = previewView.width.takeIf { it > 0 } ?: 1080
+                    val fxEstimate = previewW * 0.85f
+
                     val preview = Preview.Builder().build().also {
                         it.setSurfaceProvider(previewView.surfaceProvider)
                     }
+
+                    // ── Real-time ImageAnalysis — feeds every frame into YoloTreeDetector
+                    val analyzer = ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                        .build()
+                    analyzer.setAnalyzer(analysisExecutor) { imageProxy ->
+                        try {
+                            val bmp = runCatching { imageProxy.toBitmap() }.getOrNull()
+                                ?: runCatching {
+                                    val plane = imageProxy.planes[0]
+                                    val buf = plane.buffer.duplicate()
+                                    val bytes = ByteArray(buf.remaining()).also { buf.get(it) }
+                                    android.graphics.Bitmap.createBitmap(
+                                        imageProxy.width, imageProxy.height,
+                                        android.graphics.Bitmap.Config.ARGB_8888
+                                    ).also { b ->
+                                        b.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(bytes))
+                                    }
+                                }.getOrNull()
+                            if (bmp != null) {
+                                val deg = imageProxy.imageInfo.rotationDegrees.toFloat()
+                                val rotated = if (deg != 0f) {
+                                    val m = android.graphics.Matrix().apply { postRotate(deg) }
+                                    android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+                                } else bmp
+                                YoloTreeDetector.detect(rotated, sensorDistance, fxEstimate)
+                            }
+                        } catch (_: Exception) {
+                        } finally {
+                            imageProxy.close()
+                        }
+                    }
+
                     val cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
                     try {
                         cameraProvider.unbindAll()
-                        cameraProvider.bindToLifecycle(lifecycleOwner, cameraSelector, preview)
+                        cameraProvider.bindToLifecycle(
+                            lifecycleOwner, cameraSelector, preview, analyzer
+                        )
                     } catch (e: Exception) {
                         e.printStackTrace()
                     }
