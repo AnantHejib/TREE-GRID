@@ -82,21 +82,43 @@ a:hover { text-decoration: underline; }
 .hero-note { font-size: 12px; color: var(--text-3); }
 
 /* Phone Mockup */
+.hero-visual {
+  perspective: 1200px;
+  display: flex;
+  justify-content: center;
+}
+
 .phone-mockup {
   width: 260px; height: 520px;
+  position: relative;
+  margin: 0 auto;
+  transform-style: preserve-3d;
+  will-change: transform;
+  transform: rotateX(10deg) rotateY(-15deg) rotateZ(5deg);
+  transition: transform 0.1s ease-out;
+}
+.phone-bg {
+  position: absolute; inset: 0;
   background: #1a1f1c;
   border-radius: 36px;
   border: 3px solid #2d3630;
-  box-shadow: 0 32px 64px rgba(0,0,0,.18), inset 0 1px 0 rgba(255,255,255,.06);
+  box-shadow: -20px 40px 60px rgba(0,0,0,0.25), inset 0 1px 0 rgba(255,255,255,.06);
   overflow: hidden;
-  margin: 0 auto;
-  position: relative;
+  transform: translateZ(0);
 }
-.phone-screen { width: 100%; height: 100%; position: relative; background: #0d1410; overflow: hidden; }
-.camera-hud { width: 100%; height: 100%; position: relative; }
+.phone-screen { 
+  position: absolute; inset: 0;
+  border-radius: 36px;
+  transform-style: preserve-3d;
+}
+.camera-hud { 
+  width: 100%; height: 100%; position: relative; 
+  transform: translateZ(25px);
+  transform-style: preserve-3d;
+}
 
 /* Tree trunk background (simulated) */
-.phone-screen::before {
+.phone-bg::before {
   content: '';
   position: absolute; inset: 0;
   background: linear-gradient(180deg, #0d200f 0%, #0a1a0c 60%, #051008 100%);
@@ -107,6 +129,7 @@ a:hover { text-decoration: underline; }
   position: absolute;
   border: 1.5px solid;
   border-radius: 4px;
+  transform: translateZ(10px);
 }
 .hud-box.trunk {
   left: 22%; top: 10%; width: 56%; height: 78%;
@@ -117,6 +140,7 @@ a:hover { text-decoration: underline; }
   left: 32%; top: 20%; width: 52%; height: 42%;
   border-color: #4d9eff;
   background: rgba(77,158,255,.08);
+  transform: translateZ(20px);
 }
 .hud-label {
   position: absolute; top: -18px; left: 0;
@@ -179,8 +203,28 @@ a:hover { text-decoration: underline; }
   left: 0; right: 0; height: 1px;
   background: linear-gradient(90deg, transparent, rgba(0,201,167,.4), transparent);
   animation: scan 2.8s ease-in-out infinite;
+  transform: translateZ(15px);
 }
 @keyframes scan { 0%,100% { top: 10%; opacity: 0; } 10% { opacity: 1; } 50% { top: 85%; opacity: .6; } 90% { opacity: 1; } }
+
+/* Parallax Tree */
+.parallax-tree {
+  position: absolute;
+  bottom: 0px;
+  left: 50%;
+  width: 200px;
+  transform: translateX(-50%) translateZ(40px) scale(0.6);
+  transform-origin: bottom center;
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform, opacity;
+  transform-style: preserve-3d;
+}
+.parallax-tree svg {
+  width: 100%;
+  height: auto;
+  filter: drop-shadow(0 30px 20px rgba(0,0,0,0.6));
+}
 
 /* ── Sections ── */
 section { padding: 72px 0; }
