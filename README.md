@@ -116,7 +116,7 @@ Camera Frame
 
 ## License
 
-[MIT License](LICENSE) — © 2026 Kinetics Labs / Anant Hejib
+[MIT License](LICENSE) — © 2026 Kinetic Foundry
 
 ---
 

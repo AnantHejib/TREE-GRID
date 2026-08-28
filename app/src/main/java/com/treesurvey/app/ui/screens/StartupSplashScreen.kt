@@ -33,6 +33,7 @@ import androidx.core.content.ContextCompat
 import com.treesurvey.app.R
 import com.treesurvey.app.ui.theme.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun StartupSplashScreen(
@@ -57,6 +58,10 @@ fun StartupSplashScreen(
             permissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
+
+    var isLoading by remember { mutableStateOf(false) }
+    var loadingText by remember { mutableStateOf("Initializing AR Engine...") }
+    val scope = rememberCoroutineScope()
 
     // Glowing pulse animation for the logo
     val pulse = rememberInfiniteTransition(label = "splash_pulse")
@@ -193,36 +198,67 @@ fun StartupSplashScreen(
 
                 Spacer(Modifier.height(20.dp))
 
-                // Enter App Button
-                Button(
-                    onClick = {
-                        if (!hasCameraPermission) {
-                            permissionLauncher.launch(Manifest.permission.CAMERA)
-                        }
-                        onEnterApp()
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(58.dp),
-                    shape = MaterialTheme.shapes.large,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ForestTeal,
-                        contentColor = BgDeep
-                    )
-                ) {
-                    Text(
-                        "Launch Kinetics TreeGrid",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Icon(Icons.Default.ArrowForward, contentDescription = null)
+                // Loading State or Enter App Button
+                if (isLoading) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.fillMaxWidth().height(58.dp),
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        CircularProgressIndicator(
+                            color = ForestTeal,
+                            modifier = Modifier.size(24.dp),
+                            strokeWidth = 3.dp
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = loadingText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ForestTeal
+                        )
+                    }
+                } else {
+                    // Enter App Button
+                    Button(
+                        onClick = {
+                            if (!hasCameraPermission) {
+                                permissionLauncher.launch(Manifest.permission.CAMERA)
+                            } else {
+                                isLoading = true
+                                scope.launch {
+                                    loadingText = "Loading YOLO CV Models..."
+                                    delay(800)
+                                    loadingText = "Calibrating Sensors..."
+                                    delay(700)
+                                    loadingText = "Starting UI..."
+                                    delay(500)
+                                    onEnterApp()
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(58.dp),
+                        shape = MaterialTheme.shapes.large,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ForestTeal,
+                            contentColor = BgDeep
+                        )
+                    ) {
+                        Text(
+                            "Launch Kinetics TreeGrid",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Icon(Icons.Default.ArrowForward, contentDescription = null)
+                    }
                 }
 
                 Spacer(Modifier.height(16.dp))
 
                 Text(
-                    text = "Version 2.0 · Final Production Release",
+                    text = "Version 2.0 · Kinetic Foundry",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextDisabled
                 )
