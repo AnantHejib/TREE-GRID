@@ -335,31 +335,37 @@ h2 { font-size: clamp(24px, 3vw, 34px); font-weight: 800; margin-bottom: 8px; }
 }
 .pipeline-step {
   flex: 1 1 200px;
-  background: var(--surface);
-  border: 1px solid var(--border);
+  background: rgba(22, 27, 34, 0.25);
+  border: 1px solid rgba(255,255,255,0.1);
   border-radius: var(--radius);
-  padding: 20px;
+  padding: 24px;
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  box-shadow: 0 8px 32px rgba(0,0,0,0.2);
 }
 .pipeline-arrow {
   display: flex; align-items: center; padding: 0 10px;
   color: var(--text-3); font-size: 20px; font-weight: 300;
   align-self: center;
 }
-.step-num { font-family: var(--mono); font-size: 11px; color: var(--green); font-weight: 700; margin-bottom: 6px; }
-.pipeline-step h4 { font-size: 15px; font-weight: 700; margin-bottom: 4px; }
+.step-num { font-family: var(--mono); font-size: 11px; color: var(--blue); font-weight: 700; margin-bottom: 6px; }
+.pipeline-step h4 { font-size: 15px; font-weight: 700; margin-bottom: 4px; font-family: var(--mono); }
 .pipeline-step p { font-size: 13px; color: var(--text-2); }
 
 .formula-block {
-  background: #0d1410;
-  border: 1px solid #1e3028;
+  background: rgba(22, 27, 34, 0.25);
+  border: 1px solid rgba(255,255,255,0.1);
   border-radius: var(--radius);
-  padding: 20px 28px;
+  padding: 24px 28px;
   display: inline-block;
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  box-shadow: 0 8px 32px rgba(0,0,0,0.2);
 }
-.formula-label { font-size: 11px; color: #7a9b88; font-family: var(--mono); margin-bottom: 8px; }
+.formula-label { font-size: 11px; color: var(--text-3); font-family: var(--mono); margin-bottom: 8px; }
 .formula-block code {
   display: block; font-family: var(--mono);
-  font-size: 14px; color: #00c9a7; line-height: 2;
+  font-size: 14px; color: var(--green); line-height: 2;
 }
 .formula-block code sub { font-size: 10px; }
 
