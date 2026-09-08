@@ -10,6 +10,8 @@
 
     <!-- Camera for live framing guidance preview & AR 3D tracking -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
 
     <!-- Storage for app-private calibrated JPEG evidence -->
     <uses-feature android:name="android.hardware.camera" android:required="true" />

@@ -1,0 +1,22 @@
+# Run with: docker compose -f compose.yaml -f compose.production.yaml up --build -d
+services:
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      SURVEY_DOMAIN: ${SURVEY_DOMAIN:?Set your DNS hostname}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [api]
+  api:
+    restart: unless-stopped
+  database:
+    restart: unless-stopped
+volumes:
+  caddy_data:
+  caddy_config:

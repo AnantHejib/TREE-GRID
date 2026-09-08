@@ -36,9 +36,9 @@ private val DarkColorScheme = darkColorScheme(
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary              = Color(0xFF00897B),
+    primary              = Color(0xFF245B45),
     onPrimary            = White,
-    primaryContainer     = Color(0xFFC7ECE5),
+    primaryContainer     = Color(0xFFE3EFE6),
     onPrimaryContainer   = Color(0xFF004D40),
 
     secondary            = Color(0xFFD97706),
@@ -49,16 +49,16 @@ private val LightColorScheme = lightColorScheme(
     tertiary             = Color(0xFF2563EB),
     onTertiary           = White,
 
-    background           = Color(0xFFF1F6F5),
-    onBackground         = Color(0xFF0C1F1B),
+    background           = Color(0xFFF5F6F7),
+    onBackground         = Color(0xFF202B26),
 
     surface              = Color(0xFFFFFFFF),
-    onSurface            = Color(0xFF0C1F1B),
-    surfaceVariant       = Color(0xFFE5EEEB),
-    onSurfaceVariant     = Color(0xFF4A6B64),
+    onSurface            = Color(0xFF202B26),
+    surfaceVariant       = Color(0xFFEDF1EE),
+    onSurfaceVariant     = Color(0xFF65716A),
 
-    outline              = Color(0xFFD0DFDC),
-    outlineVariant       = Color(0xFFB4CCC6),
+    outline              = Color(0xFFBCC7C0),
+    outlineVariant       = Color(0xFFE0E6E2),
 
     error                = SensorRed,
     onError              = White,

@@ -1,0 +1,28 @@
+services:
+  database:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_DB: treegrid
+      POSTGRES_USER: treegrid
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a database password in .env}
+    volumes:
+      - survey_data:/var/lib/postgresql/data
+      - ./schema.sql:/docker-entrypoint-initdb.d/001-surveys.sql:ro
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U treegrid -d treegrid"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+  api:
+    build: .
+    environment:
+      DATABASE_URL: postgresql://treegrid:${POSTGRES_PASSWORD:?Set password}@database:5432/treegrid
+      SURVEY_READ_TOKEN: ${SURVEY_READ_TOKEN:?Set a read token}
+      SURVEY_WRITE_TOKEN: ${SURVEY_WRITE_TOKEN:?Set a separate write token}
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      database:
+        condition: service_healthy
+volumes:
+  survey_data:

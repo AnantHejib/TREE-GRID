@@ -1,0 +1,6 @@
+{$SURVEY_DOMAIN} {
+    request_body {
+        max_size 1MB
+    }
+    reverse_proxy api:8000
+}

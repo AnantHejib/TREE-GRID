@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tile.openstreetmap.org; connect-src 'none'">
+<link rel="stylesheet" href="leaflet.css"><title>TreeGrid survey map</title>
+<style>html,body,#map{height:100%;margin:0;font:14px Arial,sans-serif}#notice{position:absolute;bottom:30px;left:12px;right:12px;z-index:900;background:white;padding:10px;border:1px solid #ccc;border-radius:6px;pointer-events:none}.leaflet-popup-content{line-height:1.7;overflow-wrap:anywhere}</style></head>
+<body><div id="map" aria-label="Map of surveyed trees"></div><div id="notice">No geotagged trees yet. Accept a measurement with a location to see it here.</div>
+<script src="leaflet.js"></script><script>
+'use strict';
+const map=L.map('map').setView([20.59,78.96],4), markers=L.featureGroup().addTo(map);
+let fitted=false;
+const notice=document.getElementById('notice');
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'})
+ .on('tileerror',()=>{notice.hidden=false;notice.textContent='Base map unavailable. Survey dots still show their saved coordinates. Connect to the internet for map tiles.';}).addTo(map);
+window.setSurveys=function(collection){
+ markers.clearLayers();
+ const features=collection.features||[];
+ for(const feature of features){
+  const p=feature.properties||{}, c=feature.geometry&&feature.geometry.coordinates;
+  if(!c||!Number.isFinite(c[0])||!Number.isFinite(c[1])||Math.abs(c[0])>180||Math.abs(c[1])>90)continue;
+  const popup=document.createElement('div');
+  const values=['DBH '+Number(p.dbh_cm).toFixed(1)+' cm',new Date(p.timestamp_ms).toLocaleString(),
+   c[1].toFixed(6)+', '+c[0].toFixed(6),p.location_source==='manual'?'Manually entered tree position':'Phone position estimate; accuracy +/- '+p.accuracy_m+' m',
+   p.origin==='server'?'Shared survey':'Saved on this phone','Survey '+p.id];
+  for(const value of values){const line=document.createElement('div');line.textContent=value;popup.appendChild(line);}
+  const marker=L.circleMarker([c[1],c[0]],{radius:8,weight:2,color:'#fff',fillColor:p.origin==='server'?'#315f9b':'#26734b',fillOpacity:0.95}).bindPopup(popup).addTo(markers);
+  if(Number.isFinite(p.accuracy_m)&&p.accuracy_m>0)L.circle([c[1],c[0]],{radius:p.accuracy_m,weight:1,color:'#26734b',fillOpacity:0.05,interactive:false}).addTo(markers);
+ }
+ notice.hidden=features.length>0;
+ if(markers.getLayers().length&&!fitted){map.fitBounds(markers.getBounds().pad(0.15),{maxZoom:17});fitted=true;}
+};
+window.fitSurveys=function(){if(markers.getLayers().length)map.fitBounds(markers.getBounds().pad(0.15),{maxZoom:17});};
+</script></body></html>

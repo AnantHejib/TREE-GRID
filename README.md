@@ -8,6 +8,12 @@
 
 ---
 
+## Photos and survey map
+
+The app now uses a plain field-survey interface and supports annotated **Save to Photos**, per-tree **PDF reports**, optional foreground GPS geotags, manually corrected tree coordinates, and a map of accepted DBH survey points. Existing records are preserved by the Room v1-to-v2 migration.
+
+Read the [field workflow and device checks](docs/SURVEY_WORKFLOW.md) and [PostGIS server setup](server/README.md). The map works with local points; shared cross-device surveys require deployment of the supplied authenticated API and PostGIS database. Phone GPS is explicitly labelled as a surveyor-position estimate.
+
 ## What it does
 
 **Kinetics TreeGrid** is an Android app for field foresters and arborists that uses your phone's camera and optional LiDAR hardware to:
@@ -23,6 +29,21 @@
 - **Machine calibration** with full Brown-Conrady lens distortion correction
 - **Session history** — all measurements saved locally
 
+### Phone-camera DBH workflow
+
+1. Measure the distance from the phone camera lens to the nearest bark surface and enter it in metres (or use a valid TreePod range).
+2. Hold the phone at 1.3 m above ground and frame one trunk through the centre guide.
+3. Follow the live `Move camera left` / `Move camera right` guidance. Capture is enabled only after the detector finds two persistent trunk boundaries and the trunk remains centred for several frames.
+4. CameraX captures a full-resolution JPEG; the app corrects its rotation and derives focal length from the selected camera's Camera2 intrinsics or physical lens metadata.
+5. The app refines both edges across several high-resolution rows, rejects outliers, calculates cylinder-corrected DBH, and saves an annotated evidence image.
+6. Successful DBH results are automatically added to **Measurement History → DBH**, including captures you subsequently retake. Tap **View evidence** for the full image, date, distance and measurement. **Save evidence** accepts the reading after the database write completes; errors remain on the result screen for retry.
+
+Evidence is stored locally on this phone, not uploaded. Existing history entries with a valid image path also show previews. Older entries without an image show an unavailable message; unindexed old JPEGs cannot be reconstructed as measurements. Updating the installed app preserves its data when the package and signing key match. Do not uninstall or clear app data if you want to retain evidence.
+
+The image supplies trunk width in pixels, but it cannot provide metric scale by itself. Accurate DBH therefore requires both a trustworthy lens-to-bark distance and phone-camera calibration. The app now scales intrinsics to the exact capture resolution and reports propagated range/edge/focal uncertainty with every result. If camera metadata is unavailable, it marks the result with the estimated-optics quality flag (`0x08`); high estimated uncertainty is flagged as `0x20`.
+
+Model selection, tensor requirements, training data, and field acceptance gates are documented in [`docs/DBH_MODEL.md`](docs/DBH_MODEL.md). The current repository does not include trained YOLO or trunk-segmentation weights; the live detector is classical CV, and the app reports model fallback with quality flag `0x10`.
+
 ---
 
 ## Screenshots
@@ -36,7 +57,7 @@
 ## Quick Start
 
 ### Requirements
-- Android 8.0 (API 26) or higher
+- Android 10 (API 29) or higher
 - Camera permission (required)
 - Optional: Kinetics TreePod hardware for LiDAR ranging
 
@@ -84,7 +105,7 @@ TreeSurveyApp/
 │   ├── data/                         # Room DB + local repository
 │   └── network/                      # BLE / WiFi telemetry from TreePod
 └── app/src/main/assets/
-    └── dbh_segmenter.tflite          # On-device segmentation model
+    └── dbh_segmenter.tflite          # Optional trained segmentation model
 ```
 
 ---
@@ -96,8 +117,8 @@ Camera Frame
      │
      ▼  [STAGE 1]
  Tree Trunk Detection
- • Vertical edge density scan
- • IQR-robust width estimate
+ • Persistent paired-boundary scan
+ • No synthetic fallback detection
  • DBH caliper at 1.3 m keypoint
      │
      ▼  [STAGE 2 — nested inside trunk box]
@@ -129,3 +150,11 @@ Pull requests welcome. For major changes please open an issue first.
 3. Commit your changes (`git commit -m 'Add my feature'`)
 4. Push to the branch (`git push origin feature/my-feature`)
 5. Open a Pull Request
+
+## Field survey update
+
+Survey, Map and Records share consistent navigation. Home shows local survey counts and a primary DBH capture action. Expand a record to view its annotated photo, save it to Photos, export a PDF or correct coordinates.
+
+See [survey workflow](docs/SURVEY_WORKFLOW.md) and [PostGIS server setup](server/README.md), including the optional HTTPS proxy. Live sharing requires a deployed server.
+
+GitHub Actions builds the APK, runs unit tests and lint, checks PostGIS, and exercises emulator navigation. APKs, reports and screenshots are workflow artifacts.

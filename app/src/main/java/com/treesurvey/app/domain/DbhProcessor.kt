@@ -7,6 +7,7 @@ import com.treesurvey.app.domain.model.MeasurementResult
 import com.treesurvey.app.network.model.CalibrationData
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.tensorflow.lite.DataType
 import org.tensorflow.lite.Interpreter
 import java.io.File
 import java.io.FileOutputStream
@@ -47,7 +48,9 @@ private const val SOBEL_EDGE_THRESHOLD = 25f  // Sobel gradient threshold (was 2
 class DbhProcessor(private val context: Context) {
 
     private var interpreter: Interpreter? = null
+    private var yolo11Segmenter: Yolo11SegModel? = null
     private var modelLoaded = false
+    private var modelInputSize = MODEL_INPUT_SIZE
 
     // -------------------------------------------------------------------------
     // Public API
@@ -65,7 +68,10 @@ class DbhProcessor(private val context: Context) {
         jpegBytes: ByteArray,
         rangeM: Float,
         calibration: CalibrationData,
-        measurementId: String
+        measurementId: String,
+        trunkHintNormalized: RectF? = null,
+        additionalQualityFlags: Int = 0,
+        rangeStdM: Float = 0.01f
     ): MeasurementResult = withContext(Dispatchers.Default) {
 
         val startMs = System.currentTimeMillis()
@@ -76,21 +82,37 @@ class DbhProcessor(private val context: Context) {
                 ?: return@withContext MeasurementResult.Error("Failed to decode JPEG")
 
             // Step 2 — Full Brown-Conrady undistortion (k1, k2, p1, p2)
-            val undistorted = undistortFull(rawBitmap, calibration)
+            val captureCalibration = scaleCalibration(calibration, rawBitmap.width, rawBitmap.height)
+            val undistorted = undistortFull(rawBitmap, captureCalibration)
 
-            // Step 3 — Locate laser boresight + crop ROI
-            val boresightX = calibration.laserBoresightX.toInt().coerceIn(0, undistorted.width - 1)
-            val boresightY = calibration.laserBoresightY.toInt().coerceIn(0, undistorted.height - 1)
-            val roiRect = computeRoi(boresightX, boresightY, undistorted.width, undistorted.height)
+            // Step 3 — Use the detected phone-camera trunk when available; otherwise
+            // retain the calibrated TreePod boresight workflow.
+            val boresightX = trunkHintNormalized?.centerX()?.times(undistorted.width)?.toInt()
+                ?: captureCalibration.laserBoresightX.toInt()
+            val boresightY = trunkHintNormalized?.centerY()?.times(undistorted.height)?.toInt()
+                ?: captureCalibration.laserBoresightY.toInt()
+            val safeBoresightX = boresightX.coerceIn(0, undistorted.width - 1)
+            val safeBoresightY = boresightY.coerceIn(0, undistorted.height - 1)
+            val roiRect = trunkHintNormalized?.let {
+                computeDetectedTrunkRoi(it, safeBoresightY, undistorted.width, undistorted.height)
+            } ?: computeRoi(safeBoresightX, safeBoresightY, undistorted.width, undistorted.height)
             val roi = Bitmap.createBitmap(undistorted, roiRect.left, roiRect.top, roiRect.width(), roiRect.height())
 
             // Step 4 — AI segmenter (with fallback)
             val maskResult = if (ensureModelLoaded()) runSegmenter(roi)
                              else { Log.w(TAG, "TFLite model not loaded — gradient fallback"); null }
+            val modelFallbackFlag = if (maskResult == null) 0x10 else 0
 
             // Step 5-6 — Sobel + IQR-robust edge refinement
+            val expectedLeftPx = trunkHintNormalized?.left?.times(undistorted.width)?.toInt()
+            val expectedRightPx = trunkHintNormalized?.right?.times(undistorted.width)?.toInt()
             val (leftEdge, rightEdge, confidence) = refineEdges(
-                undistorted, roiRect, maskResult, boresightY, calibration
+                undistorted,
+                roiRect,
+                maskResult,
+                safeBoresightY,
+                expectedLeftPx,
+                expectedRightPx
             )
 
             if (leftEdge < 0 || rightEdge < 0) {
@@ -99,10 +121,26 @@ class DbhProcessor(private val context: Context) {
 
             // Step 7 — Cylinder-corrected DBH formula
             val trunkWidthPx = (rightEdge - leftEdge).toFloat()
-            val dbhCm = calculateDbhCm(rangeM, trunkWidthPx, calibration.fx)
+            val widthStdPx = (0.5f + trunkWidthPx * (1f - confidence / 100f) * 0.12f)
+                .coerceAtMost(trunkWidthPx * 0.15f)
+            val focalRelativeStd = if (additionalQualityFlags and 0x08 != 0) 0.08f else 0.005f
+            val estimate = DbhGeometry.estimate(
+                rangeM = rangeM,
+                trunkWidthPx = trunkWidthPx,
+                focalLengthPx = captureCalibration.fx,
+                rangeStdM = rangeStdM,
+                widthStdPx = widthStdPx,
+                focalStdPx = captureCalibration.fx * focalRelativeStd
+            )
+            val dbhCm = estimate.diameterCm
+            if (!dbhCm.isFinite() || dbhCm !in 1f..500f) {
+                return@withContext MeasurementResult.Error(
+                    "DBH geometry is outside the measurable range â€” verify distance and camera calibration"
+                )
+            }
 
             // Step 8 — Annotate evidence JPEG and save
-            val annotated = annotateEvidence(undistorted, leftEdge, rightEdge, boresightY, roiRect)
+            val annotated = annotateEvidence(undistorted, leftEdge, rightEdge, safeBoresightY, roiRect)
             val evidencePath = saveEvidenceJpeg(annotated, measurementId)
 
             val durationMs = System.currentTimeMillis() - startMs
@@ -112,17 +150,36 @@ class DbhProcessor(private val context: Context) {
                 dbhCm            = dbhCm,
                 rangeM           = rangeM,
                 confidencePercent = confidence,
+                uncertaintyCm    = estimate.uncertaintyCm,
                 leftEdgePx       = leftEdge,
                 rightEdgePx      = rightEdge,
-                trunkRowPx       = boresightY,
+                trunkRowPx       = safeBoresightY,
                 processedJpegPath = evidencePath,
-                qualityFlags     = buildQualityFlags(confidence, leftEdge, rightEdge, undistorted.width)
+                qualityFlags     = buildQualityFlags(confidence, leftEdge, rightEdge, undistorted.width) or
+                    additionalQualityFlags or modelFallbackFlag or
+                    (if (estimate.uncertaintyCm > max(1.0f, dbhCm * 0.05f)) 0x20 else 0)
             )
 
         } catch (e: Exception) {
             Log.e(TAG, "DBH processing error", e)
             MeasurementResult.Error("Processing error: ${e.message}")
         }
+    }
+
+    private fun scaleCalibration(calibration: CalibrationData, width: Int, height: Int): CalibrationData {
+        if (calibration.imageWidthPx == width && calibration.imageHeightPx == height) return calibration
+        val scaleX = width.toFloat() / calibration.imageWidthPx.coerceAtLeast(1)
+        val scaleY = height.toFloat() / calibration.imageHeightPx.coerceAtLeast(1)
+        return calibration.copy(
+            imageWidthPx = width,
+            imageHeightPx = height,
+            fx = calibration.fx * scaleX,
+            fy = calibration.fy * scaleY,
+            cx = calibration.cx * scaleX,
+            cy = calibration.cy * scaleY,
+            laserBoresightX = calibration.laserBoresightX * scaleX,
+            laserBoresightY = calibration.laserBoresightY * scaleY
+        )
     }
 
     // -------------------------------------------------------------------------
@@ -186,21 +243,54 @@ class DbhProcessor(private val context: Context) {
         )
     }
 
+    private fun computeDetectedTrunkRoi(bounds: RectF, centerY: Int, imgW: Int, imgH: Int): Rect {
+        val detectedLeft = (bounds.left.coerceIn(0f, 1f) * imgW).toInt()
+        val detectedRight = (bounds.right.coerceIn(0f, 1f) * imgW).toInt()
+        val detectedWidth = (detectedRight - detectedLeft).coerceAtLeast(24)
+        val marginX = (detectedWidth * 0.22f).toInt()
+        val halfHeight = (imgH * 0.18f).toInt().coerceAtLeast(DBH_BAND_HALF_HEIGHT + 4)
+        val left = (detectedLeft - marginX).coerceIn(0, imgW - 2)
+        val right = (detectedRight + marginX).coerceIn(left + 2, imgW)
+        val top = (centerY - halfHeight).coerceIn(0, imgH - 2)
+        val bottom = (centerY + halfHeight).coerceIn(top + 2, imgH)
+        return Rect(left, top, right, bottom)
+    }
+
     // -------------------------------------------------------------------------
     // Step 4: LiteRT segmentation
     // -------------------------------------------------------------------------
 
     private fun ensureModelLoaded(): Boolean {
-        if (modelLoaded) return interpreter != null
+        if (modelLoaded) return yolo11Segmenter != null || interpreter != null
         return try {
+            Yolo11SegModel.load(context)?.let { model ->
+                yolo11Segmenter = model
+                modelInputSize = model.inputSize
+                modelLoaded = true
+                Log.i(TAG, "Custom YOLO11s-seg trunk model loaded: ${model.inputSize}x${model.inputSize}")
+                return true
+            }
+
             val modelFile = extractModelFromAssets()
             val options = Interpreter.Options().apply {
                 numThreads = 4           // ↑ use more threads for faster inference
                 useNNAPI = true          // ↑ try NNAPI hardware acceleration
             }
             interpreter = Interpreter(modelFile, options)
+            val inputShape = interpreter!!.getInputTensor(0).shape()
+            require(
+                inputShape.size == 4 && inputShape[0] == 1 &&
+                    inputShape[1] == inputShape[2] && inputShape[3] == 3
+            ) { "Expected model input [1,N,N,3], got ${inputShape.contentToString()}" }
+            modelInputSize = inputShape[1]
+
+            val outputShape = interpreter!!.getOutputTensor(0).shape()
+            val outputElements = outputShape.fold(1) { total, value -> total * value }
+            require(outputElements == modelInputSize * modelInputSize) {
+                "Expected one binary mask value per pixel, got ${outputShape.contentToString()}"
+            }
             modelLoaded = true
-            Log.i(TAG, "TFLite model loaded successfully")
+            Log.i(TAG, "TFLite trunk segmenter loaded: ${modelInputSize}x$modelInputSize")
             true
         } catch (e: Exception) {
             Log.w(TAG, "Model load failed (${e.message}) — gradient fallback active")
@@ -220,53 +310,91 @@ class DbhProcessor(private val context: Context) {
     }
 
     /**
-     * Run INT8 binary trunk segmenter on the 256×256 ROI crop.
-     * Returns a flat float mask (MODEL_INPUT_SIZE²) — values >0.5 = trunk pixels.
-     * Gracefully handles output shape mismatches.
+     * Runs a binary trunk segmenter on the detected ROI. FLOAT32, UINT8 and
+     * INT8 tensors are supported and dequantized to a 0..1 probability mask.
      */
     private fun runSegmenter(roi: Bitmap): FloatArray? {
+        yolo11Segmenter?.let { return it.segment(roi) }
         val interp = interpreter ?: return null
-        val scaled = Bitmap.createScaledBitmap(roi, MODEL_INPUT_SIZE, MODEL_INPUT_SIZE, true)
+        val inputTensor = interp.getInputTensor(0)
+        val outputTensor = interp.getOutputTensor(0)
+        val inputType = inputTensor.dataType()
+        val outputType = outputTensor.dataType()
+        if (inputType !in setOf(DataType.FLOAT32, DataType.UINT8, DataType.INT8) ||
+            outputType !in setOf(DataType.FLOAT32, DataType.UINT8, DataType.INT8)
+        ) {
+            Log.w(TAG, "Unsupported model tensors: input=$inputType output=$outputType")
+            return null
+        }
 
-        val inputBuffer = ByteBuffer
-            .allocateDirect(1 * MODEL_INPUT_SIZE * MODEL_INPUT_SIZE * 3 * 4)
-            .apply { order(ByteOrder.nativeOrder()) }
+        val scaled = Bitmap.createScaledBitmap(roi, modelInputSize, modelInputSize, true)
+        val pixels = IntArray(modelInputSize * modelInputSize)
+        scaled.getPixels(pixels, 0, modelInputSize, 0, 0, modelInputSize, modelInputSize)
 
-        val pixels = IntArray(MODEL_INPUT_SIZE * MODEL_INPUT_SIZE)
-        scaled.getPixels(pixels, 0, MODEL_INPUT_SIZE, 0, 0, MODEL_INPUT_SIZE, MODEL_INPUT_SIZE)
-        for (px in pixels) {
-            inputBuffer.putFloat(Color.red(px)   / 255f)
-            inputBuffer.putFloat(Color.green(px) / 255f)
-            inputBuffer.putFloat(Color.blue(px)  / 255f)
+        val inputBuffer = ByteBuffer.allocateDirect(
+            pixels.size * 3 * bytesPerElement(inputType)
+        ).apply { order(ByteOrder.nativeOrder()) }
+        val inputQuant = inputTensor.quantizationParams()
+        for (pixel in pixels) {
+            putModelValue(inputBuffer, Color.red(pixel) / 255f, inputType, inputQuant.scale, inputQuant.zeroPoint)
+            putModelValue(inputBuffer, Color.green(pixel) / 255f, inputType, inputQuant.scale, inputQuant.zeroPoint)
+            putModelValue(inputBuffer, Color.blue(pixel) / 255f, inputType, inputQuant.scale, inputQuant.zeroPoint)
         }
         inputBuffer.rewind()
 
         return try {
-            // Support both [1,H,W] and [1,H,W,1] output shapes
-            val outputTensor = interp.getOutputTensor(0)
-            val shape = outputTensor.shape()
-            val flat = FloatArray(MODEL_INPUT_SIZE * MODEL_INPUT_SIZE)
+            val outputBuffer = ByteBuffer.allocateDirect(
+                modelInputSize * modelInputSize * bytesPerElement(outputType)
+            ).apply { order(ByteOrder.nativeOrder()) }
+            interp.run(inputBuffer, outputBuffer)
+            outputBuffer.rewind()
 
-            if (shape.size == 4) {
-                // [1, H, W, 1]
-                val out = Array(1) { Array(MODEL_INPUT_SIZE) { Array(MODEL_INPUT_SIZE) { FloatArray(1) } } }
-                interp.run(inputBuffer, out)
-                for (y in 0 until MODEL_INPUT_SIZE)
-                    for (x in 0 until MODEL_INPUT_SIZE)
-                        flat[y * MODEL_INPUT_SIZE + x] = out[0][y][x][0]
-            } else {
-                // [1, H, W]
-                val out = Array(1) { Array(MODEL_INPUT_SIZE) { FloatArray(MODEL_INPUT_SIZE) } }
-                interp.run(inputBuffer, out)
-                for (y in 0 until MODEL_INPUT_SIZE)
-                    for (x in 0 until MODEL_INPUT_SIZE)
-                        flat[y * MODEL_INPUT_SIZE + x] = out[0][y][x]
+            val outputQuant = outputTensor.quantizationParams()
+            FloatArray(modelInputSize * modelInputSize) {
+                val raw = getModelValue(
+                    outputBuffer, outputType, outputQuant.scale, outputQuant.zeroPoint
+                )
+                if (raw in 0f..1f) raw else (1f / (1f + exp(-raw)))
             }
-            flat
         } catch (e: Exception) {
             Log.w(TAG, "Segmenter inference failed: ${e.message}")
             null
         }
+    }
+
+    private fun bytesPerElement(type: DataType): Int = if (type == DataType.FLOAT32) 4 else 1
+
+    private fun putModelValue(
+        buffer: ByteBuffer,
+        value: Float,
+        type: DataType,
+        scale: Float,
+        zeroPoint: Int
+    ) {
+        when (type) {
+            DataType.FLOAT32 -> buffer.putFloat(value)
+            DataType.UINT8 -> {
+                val quantized = if (scale > 0f) round(value / scale + zeroPoint).toInt() else 0
+                buffer.put(quantized.coerceIn(0, 255).toByte())
+            }
+            DataType.INT8 -> {
+                val quantized = if (scale > 0f) round(value / scale + zeroPoint).toInt() else 0
+                buffer.put(quantized.coerceIn(-128, 127).toByte())
+            }
+            else -> error("Unsupported tensor type $type")
+        }
+    }
+
+    private fun getModelValue(
+        buffer: ByteBuffer,
+        type: DataType,
+        scale: Float,
+        zeroPoint: Int
+    ): Float = when (type) {
+        DataType.FLOAT32 -> buffer.float
+        DataType.UINT8 -> (((buffer.get().toInt() and 0xFF) - zeroPoint) * scale)
+        DataType.INT8 -> ((buffer.get().toInt() - zeroPoint) * scale)
+        else -> error("Unsupported tensor type $type")
     }
 
     // -------------------------------------------------------------------------
@@ -278,7 +406,8 @@ class DbhProcessor(private val context: Context) {
         roi: Rect,
         mask: FloatArray?,
         centerY: Int,
-        cal: CalibrationData
+        expectedLeftPx: Int?,
+        expectedRightPx: Int?
     ): Triple<Int, Int, Int> {
 
         // Pre-compute grayscale luma for the ROI (avoids repeated getPixel calls)
@@ -304,14 +433,28 @@ class DbhProcessor(private val context: Context) {
         val leftEdges  = mutableListOf<Int>()
         val rightEdges = mutableListOf<Int>()
         val rowWidths  = mutableListOf<Float>()
+        val expectedWidthPx = if (
+            expectedLeftPx != null && expectedRightPx != null && expectedRightPx > expectedLeftPx
+        ) (expectedRightPx - expectedLeftPx).toFloat() else null
 
         for (row in bandRows) {
             val roiRow = row - roi.top
-            val (l, r) = findEdgesInRowSobel(sobelX, roiW, roiRow, mask, roi)
-            if (l >= 0 && r > l) {
+            val (l, r) = findEdgesInRowSobel(
+                sobelX = sobelX,
+                roiW = roiW,
+                roiRow = roiRow,
+                mask = mask,
+                roi = roi,
+                expectedLeftLocal = expectedLeftPx?.minus(roi.left),
+                expectedRightLocal = expectedRightPx?.minus(roi.left)
+            )
+            val width = (r - l).toFloat()
+            val agreesWithProposal = expectedWidthPx == null ||
+                width in (expectedWidthPx * 0.60f)..(expectedWidthPx * 1.40f)
+            if (l >= 0 && r > l && agreesWithProposal) {
                 leftEdges.add(l + roi.left)
                 rightEdges.add(r + roi.left)
-                rowWidths.add((r - l).toFloat())
+                rowWidths.add(width)
             }
         }
 
@@ -340,8 +483,16 @@ class DbhProcessor(private val context: Context) {
         // Confidence: row agreement + mask IoU
         val stdDev = filtWidths.map { (it - medWidth).pow(2) }.average().let { sqrt(it).toFloat() }
         val rowAgreement = (1f - (stdDev / medWidth).coerceIn(0f, 1f))
-        val maskConf = if (mask != null) computeMaskIou(mask, roi, medLeft, medRight, centerY) else 0.72f
-        val confidence = ((rowAgreement * 0.55f + maskConf * 0.45f) * 100f).toInt().coerceIn(0, 100)
+        val proposalAgreement = expectedWidthPx?.let {
+            (1f - abs(medWidth - it) / it).coerceIn(0f, 1f)
+        } ?: 0.5f
+        val maskOrProposalConf = if (mask != null) {
+            computeMaskIou(mask, roi, medLeft, medRight, centerY)
+        } else {
+            proposalAgreement
+        }
+        val confidence = ((rowAgreement * 0.65f + maskOrProposalConf * 0.35f) * 100f)
+            .toInt().coerceIn(0, 100)
 
         return Triple(medLeft, medRight, confidence)
     }
@@ -409,7 +560,9 @@ class DbhProcessor(private val context: Context) {
         roiW: Int,
         roiRow: Int,
         mask: FloatArray?,
-        roi: Rect
+        roi: Rect,
+        expectedLeftLocal: Int?,
+        expectedRightLocal: Int?
     ): Pair<Int, Int> {
         val rowOffset = roiRow * roiW
 
@@ -419,11 +572,20 @@ class DbhProcessor(private val context: Context) {
         } else Pair(0, roiW - 1)
 
         val half = roiW / 2
+        val expectedWidth = if (
+            expectedLeftLocal != null && expectedRightLocal != null && expectedRightLocal > expectedLeftLocal
+        ) expectedRightLocal - expectedLeftLocal else null
+        val searchRadius = expectedWidth?.let { (it * 0.22f).toInt().coerceAtLeast(8) }
 
-        // Left edge: strongest Sobel gradient in left half of search range
+        // Search near the detector/mask boundaries rather than selecting bark
+        // texture or a background edge anywhere in the half-frame.
         var leftEdge = -1; var maxG = SOBEL_EDGE_THRESHOLD
-        val lFrom = maskL.coerceAtLeast(1)
-        val lTo   = minOf(maskR, half)
+        val lFrom = if (expectedLeftLocal != null && searchRadius != null) {
+            maxOf(maskL, expectedLeftLocal - searchRadius, 1)
+        } else maskL.coerceAtLeast(1)
+        val lTo = if (expectedLeftLocal != null && searchRadius != null) {
+            minOf(maskR, expectedLeftLocal + searchRadius, roiW - 2)
+        } else minOf(maskR, half)
         for (x in lFrom until lTo) {
             val g = sobelX[rowOffset + x]
             if (g > maxG) { maxG = g; leftEdge = x }
@@ -431,8 +593,12 @@ class DbhProcessor(private val context: Context) {
 
         // Right edge: strongest Sobel gradient in right half of search range
         var rightEdge = -1; maxG = SOBEL_EDGE_THRESHOLD
-        val rFrom = maxOf(maskL, half)
-        val rTo   = maskR.coerceAtMost(roiW - 2)
+        val rFrom = if (expectedRightLocal != null && searchRadius != null) {
+            maxOf(maskL, expectedRightLocal - searchRadius, 1)
+        } else maxOf(maskL, half)
+        val rTo = if (expectedRightLocal != null && searchRadius != null) {
+            minOf(maskR, expectedRightLocal + searchRadius, roiW - 2)
+        } else maskR.coerceAtMost(roiW - 2)
         for (x in rTo downTo rFrom) {
             val g = sobelX[rowOffset + x]
             if (g > maxG) { maxG = g; rightEdge = x }
@@ -443,33 +609,33 @@ class DbhProcessor(private val context: Context) {
 
     // Convert mask column indices to ROI-local column range
     private fun maskBoundsForRowLocal(mask: FloatArray, roi: Rect, roiRow: Int): Pair<Int, Int> {
-        val maskRow = (roiRow.toFloat() / roi.height() * MODEL_INPUT_SIZE).toInt()
-            .coerceIn(0, MODEL_INPUT_SIZE - 1)
+        val maskRow = (roiRow.toFloat() / roi.height() * modelInputSize).toInt()
+            .coerceIn(0, modelInputSize - 1)
         var first = -1; var last = -1
-        for (col in 0 until MODEL_INPUT_SIZE) {
-            if (mask[maskRow * MODEL_INPUT_SIZE + col] > 0.5f) {
+        for (col in 0 until modelInputSize) {
+            if (mask[maskRow * modelInputSize + col] > 0.5f) {
                 if (first < 0) first = col; last = col
             }
         }
         if (first < 0) return Pair(0, roi.width() - 1)
         val margin = (roi.width() * 0.1f).toInt()
-        val left  = (first.toFloat() / MODEL_INPUT_SIZE * roi.width()).toInt()
+        val left  = (first.toFloat() / modelInputSize * roi.width()).toInt()
             .minus(margin).coerceAtLeast(0)
-        val right = (last.toFloat()  / MODEL_INPUT_SIZE * roi.width()).toInt()
+        val right = (last.toFloat()  / modelInputSize * roi.width()).toInt()
             .plus(margin).coerceAtMost(roi.width() - 1)
         return Pair(left, right)
     }
 
     private fun computeMaskIou(mask: FloatArray, roi: Rect, leftPx: Int, rightPx: Int, centerY: Int): Float {
-        val maskRow = ((centerY - roi.top).toFloat() / roi.height() * MODEL_INPUT_SIZE).toInt()
-            .coerceIn(0, MODEL_INPUT_SIZE - 1)
-        val slice = mask.slice(maskRow * MODEL_INPUT_SIZE until (maskRow + 1) * MODEL_INPUT_SIZE)
+        val maskRow = ((centerY - roi.top).toFloat() / roi.height() * modelInputSize).toInt()
+            .coerceIn(0, modelInputSize - 1)
+        val slice = mask.slice(maskRow * modelInputSize until (maskRow + 1) * modelInputSize)
         val maskL = slice.indexOfFirst { it > 0.5f }
         val maskR = slice.indexOfLast  { it > 0.5f }
         if (maskL < 0 || maskR < maskL) return 0.55f
 
-        val predL = roi.left + (maskL.toFloat() / MODEL_INPUT_SIZE * roi.width()).toInt()
-        val predR = roi.left + (maskR.toFloat() / MODEL_INPUT_SIZE * roi.width()).toInt()
+        val predL = roi.left + (maskL.toFloat() / modelInputSize * roi.width()).toInt()
+        val predR = roi.left + (maskR.toFloat() / modelInputSize * roi.width()).toInt()
 
         val interL = maxOf(leftPx,  predL); val interR = minOf(rightPx, predR)
         val inter  = (interR - interL).coerceAtLeast(0).toFloat()
@@ -488,9 +654,7 @@ class DbhProcessor(private val context: Context) {
      *   DBH = 2r  [convert to cm]
      */
     private fun calculateDbhCm(rangeM: Float, trunkWidthPx: Float, fx: Float): Float {
-        val alpha = atan((trunkWidthPx / 2f) / fx)
-        val sinA  = sin(alpha)
-        return (2f * rangeM * sinA / (1f - sinA) * 100f)
+        return DbhGeometry.cylinderDiameterCm(rangeM, trunkWidthPx, fx)
     }
 
     // -------------------------------------------------------------------------

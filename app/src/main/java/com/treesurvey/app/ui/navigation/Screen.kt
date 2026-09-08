@@ -13,6 +13,7 @@ sealed class Screen(val route: String) {
     data object Height : Screen("height")
     data object Crown : Screen("crown")
     data object History : Screen("history")
+    data object SurveyMap : Screen("survey_map")
     data object ArTreeTrack : Screen("ar_tree_track")
     data object Calibration : Screen("calibration")
 }

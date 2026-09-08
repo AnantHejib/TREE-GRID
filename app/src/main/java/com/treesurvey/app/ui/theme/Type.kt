@@ -61,10 +61,10 @@ val TreeSurveyTypography = Typography(
     ),
     // Telemetry / status labels
     labelLarge = TextStyle(
-        fontWeight   = FontWeight.Bold,
+        fontWeight   = FontWeight.Medium,
         fontSize     = 14.sp,
         lineHeight   = 20.sp,
-        letterSpacing = 0.5.sp
+        letterSpacing = 0.sp
     ),
     labelMedium = TextStyle(
         fontWeight   = FontWeight.SemiBold,
@@ -76,7 +76,7 @@ val TreeSurveyTypography = Typography(
         fontWeight   = FontWeight.Medium,
         fontSize     = 10.sp,
         lineHeight   = 14.sp,
-        letterSpacing = 0.5.sp
+        letterSpacing = 0.sp
     ),
     // Body copy
     bodyLarge = TextStyle(

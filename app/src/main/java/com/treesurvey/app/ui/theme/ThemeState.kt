@@ -9,7 +9,7 @@ import androidx.compose.runtime.setValue
  * Supports dynamic Dark Mode / Light Mode switching.
  */
 object ThemeState {
-    var isDarkMode by mutableStateOf(true)
+    var isDarkMode by mutableStateOf(false)
 
     fun toggleTheme() {
         isDarkMode = !isDarkMode

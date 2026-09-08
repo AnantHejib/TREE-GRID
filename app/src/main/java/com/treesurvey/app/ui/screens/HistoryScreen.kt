@@ -1,222 +1,70 @@
 package com.treesurvey.app.ui.screens
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.treesurvey.app.data.db.MeasurementEntity
 import com.treesurvey.app.domain.model.MeasurementMode
-import com.treesurvey.app.ui.theme.*
 import com.treesurvey.app.ui.viewmodels.HistoryViewModel
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
 
 @Composable
-fun HistoryScreen(
-    viewModel: HistoryViewModel,
-    onBack: () -> Unit
-) {
+fun HistoryScreen(viewModel: HistoryViewModel, onBack: () -> Unit, onMap: () -> Unit) {
     val measurements by viewModel.measurements.collectAsState()
-    val filterMode   by viewModel.filterMode.collectAsState()
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(BgDeep)
-    ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-
-            // ── Top bar ───────────────────────────────────────────────
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(BgSurface)
-                    .padding(horizontal = 4.dp, vertical = 4.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Default.ArrowBack, null, tint = TextPrimary)
-                    }
-                    Text(
-                        "Measurement History",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = TextPrimary
-                    )
-                }
-            }
-
-            // ── Filter chips ──────────────────────────────────────────
-            LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                item {
-                    SiviFilterChip(selected = filterMode == null, label = "All") {
-                        viewModel.setFilter(null)
-                    }
-                }
+    val error by viewModel.errorMessage.collectAsState()
+    val filter by viewModel.filterMode.collectAsState()
+    var deleteTarget by remember { mutableStateOf<MeasurementEntity?>(null) }
+    SurveyScaffold("Records", "Saved on this phone", SurveyTab.RECORDS, onSurvey = onBack, onMap = onMap) { padding ->
+        Column(Modifier.padding(padding).padding(horizontal = 20.dp)) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item { FilterChip(selected = filter == null, onClick = { viewModel.setFilter(null) }, label = { Text("All") }) }
                 items(MeasurementMode.values().toList()) { mode ->
-                    SiviFilterChip(selected = filterMode == mode, label = mode.displayName) {
-                        viewModel.setFilter(mode)
-                    }
+                    FilterChip(selected = filter == mode, onClick = { viewModel.setFilter(mode) }, label = { Text(mode.displayName) })
                 }
             }
-
-            // ── Content ───────────────────────────────────────────────
-            if (measurements.isEmpty()) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(
-                            modifier = Modifier
-                                .size(80.dp)
-                                .clip(CircleShape)
-                                .background(BgSurface),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Default.FormatListBulleted, null, Modifier.size(40.dp), tint = TextSecondary)
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (measurements.isEmpty()) Text("No saved measurements in this category.", modifier = Modifier.padding(vertical = 24.dp))
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
+                items(measurements, key = { it.measurementId }) { entity ->
+                    var expanded by remember(entity.measurementId) { mutableStateOf(false) }
+                    var exporting by remember { mutableStateOf(false) }
+                    OutlinedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val value = if (entity.mode == MeasurementMode.DBH) "%.1f cm DBH".format(Locale.US, entity.derivedValueCm)
+                                else "%.1f m %s".format(Locale.US, entity.derivedValueCm / 100, entity.mode.displayName)
+                            Text(value, style = MaterialTheme.typography.titleLarge)
+                            Text(SimpleDateFormat("dd MMM yyyy HH:mm", Locale.getDefault()).format(Date(entity.timestampMs)))
+                            SurveyStatus(if (entity.accepted) "Accepted" else "To review", entity.accepted)
+                            Text(locationLabel(entity), style = MaterialTheme.typography.bodySmall)
+                            TextButton(enabled = !exporting, onClick = { expanded = !expanded }) { Text(if (expanded) "Hide details" else "Photo, location and exports") }
+                            if (expanded) {
+                            if (entity.jpegPath.isNotBlank()) {
+                                AsyncImage(File(entity.jpegPath), "Detected tree and saved DBH evidence", contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxWidth().height(if (expanded) 320.dp else 160.dp))
+                                SurveyEvidenceActions(entity, onBusyChanged = { exporting = it })
+                                TreeCoordinateEditor(entity, enabled = !exporting, onSave = { lat, lon -> viewModel.setCoordinates(entity, lat, lon) })
+                            } else Text(locationLabel(entity), style = MaterialTheme.typography.bodySmall)
+                            TextButton(enabled = !exporting, onClick = { deleteTarget = entity }) { Text("Delete from this phone") }
+                            }
                         }
-                        Spacer(Modifier.height(16.dp))
-                        Text("No measurements yet", color = TextSecondary, style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(4.dp))
-                        Text("Go take some readings!", color = TextDisabled, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(measurements, key = { it.measurementId }) { entity ->
-                        MeasurementCard(entity = entity, onDelete = { viewModel.delete(entity.measurementId) })
                     }
                 }
             }
         }
     }
-}
-
-@Composable
-private fun SiviFilterChip(selected: Boolean, label: String, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .clip(MaterialTheme.shapes.extraLarge)
-            .background(
-                if (selected) Brush.linearGradient(listOf(ForestTeal, GradientEnd))
-                else Brush.linearGradient(listOf(BgSurface, BgSurface))
-            )
-            .border(
-                1.dp,
-                if (selected) Color.Transparent else OutlineBright,
-                MaterialTheme.shapes.extraLarge
-            )
-    ) {
-        FilterChip(
-            selected = selected,
-            onClick  = onClick,
-            label    = { Text(label, color = if (selected) BgDeep else TextSecondary) },
-            colors   = FilterChipDefaults.filterChipColors(
-                containerColor         = Color.Transparent,
-                selectedContainerColor = Color.Transparent
-            ),
-            border = null
-        )
-    }
-}
-
-@Composable
-private fun MeasurementCard(entity: MeasurementEntity, onDelete: () -> Unit) {
-    val dateFormat = remember { SimpleDateFormat("dd MMM yyyy  HH:mm", Locale.getDefault()) }
-    val date       = dateFormat.format(Date(entity.timestampMs))
-
-    val (modeIcon, modeGradient) = when (entity.mode) {
-        MeasurementMode.DBH    -> Icons.Default.Circle   to listOf(ForestTeal, Color(0xFF00A886))
-        MeasurementMode.HEIGHT -> Icons.Default.Height   to listOf(SensorBlue, Color(0xFF7B61FF))
-        MeasurementMode.CROWN  -> Icons.Default.OpenWith to listOf(SensorAmber, Color(0xFFFF8A00))
-    }
-    val valueText = when (entity.mode) {
-        MeasurementMode.DBH    -> String.format("%.1f cm  DBH",    entity.derivedValueCm)
-        MeasurementMode.HEIGHT -> String.format("%.1f m  height",  entity.derivedValueCm / 100f)
-        MeasurementMode.CROWN  -> String.format("%.1f m  crown",   entity.derivedValueCm / 100f)
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(MaterialTheme.shapes.large)
-            .background(BgSurface)
-            .border(1.dp, OutlineSoft, MaterialTheme.shapes.large)
-    ) {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Mode icon badge with gradient
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(MaterialTheme.shapes.medium)
-                    .background(Brush.linearGradient(modeGradient)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(modeIcon, null, tint = BgDeep, modifier = Modifier.size(24.dp))
-            }
-
-            Spacer(Modifier.width(14.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(valueText, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                    if (entity.accepted) {
-                        Spacer(Modifier.width(8.dp))
-                        Icon(Icons.Default.CheckCircle, null, Modifier.size(16.dp), tint = SensorGreen)
-                    }
-                }
-                Spacer(Modifier.height(2.dp))
-                Text(date, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                Text("Pod: ${entity.deviceSerial}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                if (entity.mode == MeasurementMode.DBH && entity.confidencePercent > 0) {
-                    Spacer(Modifier.height(2.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .height(4.dp)
-                                .width((entity.confidencePercent * 0.8f).dp)
-                                .clip(MaterialTheme.shapes.extraSmall)
-                                .background(
-                                    Brush.linearGradient(
-                                        when {
-                                            entity.confidencePercent >= 80 -> listOf(SensorGreen,  SensorGreen)
-                                            entity.confidencePercent >= 55 -> listOf(SensorAmber,  SensorAmber)
-                                            else                           -> listOf(SensorRed,    SensorRed)
-                                        }
-                                    )
-                                )
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("${entity.confidencePercent}%", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                    }
-                }
-            }
-
-            IconButton(onClick = onDelete) {
-                Icon(Icons.Default.Delete, null, tint = SensorRed.copy(alpha = 0.7f), modifier = Modifier.size(20.dp))
-            }
-        }
+    deleteTarget?.let { entity ->
+        AlertDialog(onDismissRequest = { deleteTarget = null }, title = { Text("Delete local measurement?") },
+            text = { Text("The local record will be removed. Exported photos, PDFs and any shared server copy will remain.") },
+            confirmButton = { TextButton(onClick = { viewModel.delete(entity.measurementId); deleteTarget = null }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } })
     }
 }

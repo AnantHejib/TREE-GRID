@@ -165,60 +165,64 @@ object YoloTreeDetector {
         frameW: Float, frameH: Float, step: Int
     ): DetectionBox? {
 
-        // Vertical edge gradient summed per column in centre 70% of frame height
+        // A framed trunk should contribute two long, approximately vertical edges
+        // on opposite sides of the centre guide. Score edge persistence over many
+        // rows so isolated branches and background texture do not win.
         val rowFrom = (gridH * 0.15f).toInt()
         val rowTo   = (gridH * 0.85f).toInt()
+        val rowCount = (rowTo - rowFrom).coerceAtLeast(1)
 
-        val colGrad = FloatArray(gridW)
+        val colScore = FloatArray(gridW)
         for (x in 1 until gridW - 1) {
             var sum = 0f
+            var persistentRows = 0
             for (y in rowFrom until rowTo) {
-                sum += abs(luma[y * gridW + x + 1] - luma[y * gridW + x - 1])
+                val gradient = abs(luma[y * gridW + x + 1] - luma[y * gridW + x - 1])
+                sum += gradient.coerceAtMost(80f)
+                if (gradient >= 14f) persistentRows++
             }
-            colGrad[x] = sum
+            val persistence = persistentRows.toFloat() / rowCount
+            colScore[x] = (sum / rowCount) * (0.35f + 0.65f * persistence)
         }
 
-        // Smooth column gradients
-        val smoothed = smoothArray(colGrad, 5)
-        val maxGrad = smoothed.maxOrNull()?.coerceAtLeast(1f) ?: return null
-        val thresh = maxGrad * 0.40f
+        val smoothed = smoothArray(colScore, 2)
+        val baseline = smoothed.sorted()[gridW / 2].coerceAtLeast(1f)
+        val minWidth = (gridW * 0.12f).toInt()
+        val maxWidth = (gridW * 0.72f).toInt()
+        // Find off-centre trunks too, so the UI can guide the operator towards them.
+        val leftRange = (gridW * 0.06f).toInt() until (gridW * 0.82f).toInt()
+        val rightRange = (gridW * 0.18f).toInt() until (gridW * 0.94f).toInt()
 
-        // Find widest contiguous band above threshold
-        var bestStart = -1; var bestEnd = -1; var bestWidth = 0
-        var curStart = -1
-        for (x in smoothed.indices) {
-            if (smoothed[x] >= thresh) {
-                if (curStart < 0) curStart = x
-            } else {
-                if (curStart >= 0) {
-                    val w = x - curStart
-                    if (w > bestWidth) { bestWidth = w; bestStart = curStart; bestEnd = x }
-                    curStart = -1
+        var bestLeft = -1
+        var bestRight = -1
+        var bestPairScore = Float.NEGATIVE_INFINITY
+        for (left in leftRange) {
+            for (right in rightRange) {
+                val width = right - left
+                if (width !in minWidth..maxWidth) continue
+                val center = (left + right) / 2f / gridW
+                if (center !in 0.12f..0.88f) continue
+                val centrePenalty = abs(center - 0.5f) * baseline * 2f
+                val pairScore = min(smoothed[left], smoothed[right]) * 1.4f +
+                    max(smoothed[left], smoothed[right]) - centrePenalty
+                if (pairScore > bestPairScore) {
+                    bestPairScore = pairScore
+                    bestLeft = left
+                    bestRight = right
                 }
             }
         }
-        if (curStart >= 0) {
-            val w = smoothed.size - curStart
-            if (w > bestWidth) { bestWidth = w; bestStart = curStart; bestEnd = smoothed.size - 1 }
-        }
 
-        // Minimum trunk width = 12% of frame
-        if (bestStart < 0 || bestWidth < gridW * 0.12f) {
-            // Return a default centre proposal
-            return buildTrunkBox(
-                leftNorm = 0.24f, rightNorm = 0.76f,
-                topNorm = 0.10f, bottomNorm = 0.90f,
-                frameW = frameW, frameH = frameH,
-                confidence = 0.82f, id = "TRUNK-01"
-            )
-        }
+        if (bestLeft < 0 || bestRight < 0) return null
+        val weakerBoundary = min(smoothed[bestLeft], smoothed[bestRight])
+        val signalRatio = weakerBoundary / baseline
+        if (weakerBoundary < 5f || signalRatio < 1.22f) return null
 
-        // Normalise to frame coordinates
-        val leftNorm  = (bestStart.toFloat() / gridW).coerceIn(0.05f, 0.45f)
-        val rightNorm = (bestEnd.toFloat()   / gridW).coerceIn(0.55f, 0.95f)
+        val leftNorm  = (bestLeft.toFloat() / gridW).coerceIn(0f, 1f)
+        val rightNorm = (bestRight.toFloat() / gridW).coerceIn(0f, 1f)
         val topNorm   = 0.09f
         val bottomNorm = 0.91f
-        val confidence = (0.82f + (bestWidth.toFloat() / gridW) * 0.15f).coerceIn(0.82f, 0.97f)
+        val confidence = (0.52f + (signalRatio - 1f) * 0.16f).coerceIn(0.52f, 0.94f)
 
         return buildTrunkBox(leftNorm, rightNorm, topNorm, bottomNorm, frameW, frameH, confidence, "TRUNK-01")
     }
@@ -369,15 +373,12 @@ object YoloTreeDetector {
         confidence: Float = 0.9f
     ): DiameterResult {
         val halfAngle = atan(widthPx / (2f * focalLengthPx))
-        val sinA = sin(halfAngle)
         val tanA = tan(halfAngle)
 
         val diameterSimpleCm   = 2f * distanceM * tanA * 100f
-        val diameterCylinderCm = if (sinA < 1f) {
-            2f * distanceM * sinA / (1f - sinA) * 100f
-        } else {
-            diameterSimpleCm
-        }
+        val diameterCylinderCm = DbhGeometry.cylinderDiameterCm(
+            distanceM, widthPx, focalLengthPx
+        )
 
         val halfAngleDeg = Math.toDegrees(halfAngle.toDouble()).toFloat()
         val confPct = (confidence * 100f).toInt().coerceIn(0, 99)

@@ -1,0 +1,91 @@
+name: Verify TreeGrid
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - run: gradle :app:assembleDebug :app:testDebugUnitTest :app:lintDebug --console=plain
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-build-and-reports
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/reports/
+  postgis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      database:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_DB: treegrid
+          POSTGRES_USER: treegrid
+          POSTGRES_PASSWORD: disposable-ci-password
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U treegrid -d treegrid"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://treegrid:disposable-ci-password@localhost:5432/treegrid
+      TREEGRID_INTEGRATION_TEST: '1'
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt pytest httpx
+      - name: Apply schema to disposable database
+        run: |
+          python - <<'PY'
+          import os, pathlib, psycopg
+          with psycopg.connect(os.environ['DATABASE_URL']) as connection:
+              connection.execute(pathlib.Path('schema.sql').read_text())
+          PY
+      - run: python -m pytest -q
+  device:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Enable KVM
+        run: sudo chmod 666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 29
+          arch: x86_64
+          disable-animations: true
+          script: |
+            gradle :app:connectedDebugAndroidTest --console=plain
+            adb pull /sdcard/Android/data/com.treesurvey.app/files/screenshots screenshots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: device-reports-and-screenshots
+          path: |
+            screenshots/
+            app/build/reports/androidTests/

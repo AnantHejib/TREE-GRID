@@ -44,18 +44,6 @@ fun DeviceCheckScreen(
             .fillMaxSize()
             .background(BgDeep)
     ) {
-        // Top glow blob
-        Box(
-            modifier = Modifier
-                .size(260.dp)
-                .align(Alignment.TopCenter)
-                .offset(y = (-60).dp)
-                .background(
-                    Brush.radialGradient(listOf(ForestTeal.copy(alpha = 0.1f), Color.Transparent)),
-                    CircleShape
-                )
-        )
-
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -69,7 +57,7 @@ fun DeviceCheckScreen(
                     .size(72.dp)
                     .clip(CircleShape)
                     .background(
-                        Brush.linearGradient(listOf(ForestTeal, SensorBlue))
+                        ForestTeal
                     ),
                 contentAlignment = Alignment.Center
             ) {

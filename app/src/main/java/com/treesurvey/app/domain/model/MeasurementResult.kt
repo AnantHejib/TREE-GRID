@@ -15,12 +15,15 @@ sealed class MeasurementResult {
      * @param rightEdgePx       Refined right trunk edge pixel column.
      * @param trunkRowPx        Representative pixel row used for the measurement band.
      * @param processedJpegPath App-private path to the annotated undistorted JPEG.
-     * @param qualityFlags      Bitmask: 0x01=edgeClip, 0x02=lowConf, 0x04=multiTrunk
+     * @param qualityFlags      Bitmask: 0x01=edgeClip, 0x02=lowConf,
+     *                          0x04=multiTrunk, 0x08=estimatedCameraOptics,
+     *                          0x10=modelUnavailableOrRejected
      */
     data class Dbh(
         val dbhCm: Float,
         val rangeM: Float,
         val confidencePercent: Int,
+        val uncertaintyCm: Float = 0f,
         val leftEdgePx: Int,
         val rightEdgePx: Int,
         val trunkRowPx: Int,

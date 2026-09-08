@@ -1,6 +1,9 @@
 package com.treesurvey.app.ui.viewmodels
 
 import android.content.Context
+import android.graphics.RectF
+import android.os.SystemClock
+import com.treesurvey.app.domain.SurveyLocation
 import androidx.lifecycle.*
 import com.treesurvey.app.data.db.MeasurementEntity
 import com.treesurvey.app.data.repository.LocalRepository
@@ -35,22 +38,74 @@ class DbhViewModel(
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
+    private val _measurement = MutableStateFlow<MeasurementEntity?>(null)
+    val measurement = _measurement.asStateFlow()
+    private var liveLocation: SurveyLocation? = null
+    private var capturedLocation: SurveyLocation? = null
+    private var capturedAtMs: Long = 0
+
+    fun updateLiveLocation(location: SurveyLocation?) { liveLocation = location }
+
+    private fun freezeLocation() {
+        capturedAtMs = System.currentTimeMillis()
+        capturedLocation = liveLocation?.takeIf {
+            SurveyLocation.isFresh(SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos, it.accuracyM ?: Float.MAX_VALUE)
+        }
+    }
+
+    fun setTreeCoordinates(latitude: Double, longitude: Double) {
+        if (_isSaving.value || !SurveyLocation.validCoordinates(latitude, longitude)) return
+        val current = _measurement.value ?: return
+        _isSaving.value = true
+        viewModelScope.launch {
+            try {
+                val updated = current.copy(latitude = latitude, longitude = longitude, locationAccuracyM = null,
+                    locationTimestampMs = System.currentTimeMillis(), locationSource = "manual")
+                localRepository.saveMeasurement(updated)
+                _measurement.value = updated
+                capturedLocation = SurveyLocation(latitude, longitude, null, updated.locationTimestampMs!!, "manual")
+                _errorMessage.value = null
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { _errorMessage.value = "Could not save tree coordinates. Please retry." }
+            finally { _isSaving.value = false }
+        }
+    }
+
     private var pendingMeasurementId: String? = null
+    private var pendingCalibrationId: String? = null
+    private val _isSaving = MutableStateFlow(false)
+    val isSaving = _isSaving.asStateFlow()
+    private val _evidenceSaved = MutableStateFlow(false)
+    val evidenceSaved = _evidenceSaved.asStateFlow()
 
     /**
      * Process an image captured directly by the Phone Camera.
      */
-    fun onPhoneCameraCaptured(jpegBytes: ByteArray) {
-        val tel = telemetry.value
-        val range = if (tel.rangeValid && tel.rangeM > 0) tel.rangeM else 3.5f
+    fun onPhoneCaptureStarted() {
+        freezeLocation()
+        _errorMessage.value = null
+        _uiState.value = DbhUiState.CAPTURING
+    }
+
+    fun onPhoneCameraCaptured(
+        jpegBytes: ByteArray,
+        rangeM: Float,
+        focalLengthRatio: Float,
+        trunkBounds: RectF,
+        cameraIntrinsicsAvailable: Boolean
+    ) {
         _uiState.value = DbhUiState.PROCESSING
         viewModelScope.launch {
-            val res = coordinator.processPhoneCameraDbh(jpegBytes, range)
+            val res = coordinator.processPhoneCameraDbh(
+                jpegBytes, rangeM, focalLengthRatio, trunkBounds, cameraIntrinsicsAvailable
+            )
             _result.value = res
             when (res) {
                 is MeasurementResult.Dbh -> {
                     pendingMeasurementId = UUID.randomUUID().toString()
+                    pendingCalibrationId = if (cameraIntrinsicsAvailable) "PHONE-INTRINSICS" else "PHONE-OPTICS-ESTIMATE"
                     _uiState.value = DbhUiState.RESULT
+                    saveEvidenceAutomatically()
                 }
                 is MeasurementResult.Error -> {
                     _errorMessage.value = res.reason
@@ -61,8 +116,14 @@ class DbhViewModel(
         }
     }
 
+    fun onPhoneCameraError(message: String) {
+        _errorMessage.value = message
+        _uiState.value = DbhUiState.ERROR
+    }
+
     /** Operator presses the trigger button for external pod. */
     fun onTrigger() {
+        freezeLocation()
         val tel = telemetry.value
         _uiState.value = DbhUiState.CAPTURING
         viewModelScope.launch {
@@ -72,6 +133,7 @@ class DbhViewModel(
                 is MeasurementResult.Dbh -> {
                     pendingMeasurementId = UUID.randomUUID().toString()
                     _uiState.value = DbhUiState.RESULT
+                    saveEvidenceAutomatically()
                 }
                 is MeasurementResult.Error -> {
                     _errorMessage.value = res.reason
@@ -84,19 +146,37 @@ class DbhViewModel(
     }
 
     /** Save and accept the current result. */
-    fun accept(deviceSerial: String, calibrationId: String, firmwareVersion: String) {
+    private fun saveEvidenceAutomatically() {
+        val handshake = connectionManager.handshake.value
+        accept(handshake?.deviceSerial ?: "PHONE", handshake?.calibration?.calibrationId ?: "UNKNOWN",
+            handshake?.firmwareVersion ?: "PHONE", accepted = false)
+    }
+
+    fun accept(deviceSerial: String, calibrationId: String, firmwareVersion: String,
+               accepted: Boolean = true, onSaved: () -> Unit = {}) {
+        if (_isSaving.value) return
         val r = result.value as? MeasurementResult.Dbh ?: return
         val id = pendingMeasurementId ?: UUID.randomUUID().toString()
+        val calibration = pendingCalibrationId ?: calibrationId
+        _isSaving.value = true
+        _errorMessage.value = null
         viewModelScope.launch {
-            localRepository.saveMeasurement(
-                MeasurementEntity(
+          try {
+            val imageExists = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                r.processedJpegPath.isNotBlank() && java.io.File(r.processedJpegPath).let {
+                    it.isFile && it.length() > 0
+                }
+            }
+            check(imageExists) { "Evidence image is missing" }
+            val previous = localRepository.findById(id)
+            val entity = MeasurementEntity(
                     measurementId = id,
                     sessionId = "session-phone-cv",
-                    deviceSerial = deviceSerial,
+                    deviceSerial = previous?.deviceSerial ?: deviceSerial,
                     mode = MeasurementMode.DBH,
-                    timestampMs = System.currentTimeMillis(),
-                    calibrationId = calibrationId,
-                    firmwareVersion = firmwareVersion,
+                    timestampMs = previous?.timestampMs ?: capturedAtMs.takeIf { it > 0 } ?: System.currentTimeMillis(),
+                    calibrationId = calibration,
+                    firmwareVersion = previous?.firmwareVersion ?: firmwareVersion,
                     modelVersion = "V1.1-CV-Edge",
                     rangeM = r.rangeM,
                     rangeQuality = 1f,
@@ -107,11 +187,28 @@ class DbhViewModel(
                     derivedValueCm = r.dbhCm,
                     confidencePercent = r.confidencePercent,
                     qualityFlags = r.qualityFlags,
-                    accepted = true
+                    accepted = accepted,
+                    latitude = capturedLocation?.latitude,
+                    longitude = capturedLocation?.longitude,
+                    locationAccuracyM = capturedLocation?.accuracyM,
+                    locationTimestampMs = capturedLocation?.timestampMs,
+                    locationSource = capturedLocation?.source
                 )
-            )
+            localRepository.saveMeasurement(entity)
+            _measurement.value = entity
+            _evidenceSaved.value = true
+            if (accepted) {
+                reset()
+                onSaved()
+            }
+          } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            _errorMessage.value = "Evidence could not be saved. Please retry Save evidence."
+          } finally {
+            _isSaving.value = false
+          }
         }
-        reset()
     }
 
     fun retake() = reset()
@@ -121,6 +218,11 @@ class DbhViewModel(
         _result.value = null
         _errorMessage.value = null
         pendingMeasurementId = null
+        pendingCalibrationId = null
+        _evidenceSaved.value = false
+        _measurement.value = null
+        capturedLocation = null
+        capturedAtMs = 0
     }
 
     companion object {

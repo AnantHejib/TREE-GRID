@@ -1,0 +1,8 @@
+# Replace this path with the root of the labelled YOLO segmentation dataset.
+path: ./source_full/all_datas
+train: images/train
+val: images/val
+test: images/test
+
+names:
+  0: trunk

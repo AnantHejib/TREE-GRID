@@ -11,8 +11,11 @@ import kotlinx.coroutines.launch
 
 class HomeViewModel(
     private val connectionManager: ConnectionManager,
-    private val telemetryStore: TelemetryStore
+    private val telemetryStore: TelemetryStore,
+    private val repository: com.treesurvey.app.data.repository.LocalRepository
 ) : ViewModel() {
+
+    val records = repository.allMeasurements().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val appState = connectionManager.appState.stateIn(viewModelScope, SharingStarted.Eagerly, AppState.READY)
     val handshake = connectionManager.handshake.stateIn(viewModelScope, SharingStarted.Eagerly, null)
@@ -28,7 +31,8 @@ class HomeViewModel(
                 @Suppress("UNCHECKED_CAST")
                 return HomeViewModel(
                     ConnectionManager.getInstance(context),
-                    TelemetryStore.instance
+                    TelemetryStore.instance,
+                    com.treesurvey.app.data.repository.LocalRepository.getInstance(context)
                 ) as T
             }
         }

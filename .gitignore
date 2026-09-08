@@ -3,8 +3,14 @@
 build/
 .kotlin/
 local.properties
+__pycache__/
+*.py[cod]
 *.keystore
 *.jks
+server/.env
+server/.venv/
+server/.deps/
+server/.pytest_cache/
 
 # IDE
 .idea/
@@ -23,3 +29,14 @@ captures/
 
 # APK (release) — keep debug APK path in readme but not track it
 app/build/outputs/apk/release/
+
+# Local ML datasets, environments, and training outputs
+training/yolo11s_seg/.venv/
+training/yolo11s_seg/.ultralytics/
+training/yolo11s_seg/dataset/
+training/yolo11s_seg/dataset_full/
+training/yolo11s_seg/downloads/
+training/yolo11s_seg/reference/
+training/yolo11s_seg/source_full/
+training/yolo11s_seg/runs/
+.pytest_cache/

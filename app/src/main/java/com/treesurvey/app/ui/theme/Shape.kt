@@ -7,7 +7,7 @@ import androidx.compose.ui.unit.dp
 val SiviShapes = Shapes(
     extraSmall = RoundedCornerShape(6.dp),
     small      = RoundedCornerShape(10.dp),
-    medium     = RoundedCornerShape(16.dp),
-    large      = RoundedCornerShape(20.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    medium     = RoundedCornerShape(10.dp),
+    large      = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(20.dp)
 )

@@ -46,5 +46,10 @@ data class MeasurementEntity(
     // Audit
     val accepted: Boolean = false,
     val processingDurationMs: Long = 0,
-    val algorithmVersion: String = "1.0"
+    val algorithmVersion: String = "1.0",
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val locationAccuracyM: Float? = null,
+    val locationTimestampMs: Long? = null,
+    val locationSource: String? = null
 )

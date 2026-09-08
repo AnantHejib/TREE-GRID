@@ -1,6 +1,8 @@
 package com.treesurvey.app.domain
 
 import android.content.Context
+import android.graphics.BitmapFactory
+import android.graphics.RectF
 import android.util.Log
 import com.treesurvey.app.domain.model.MeasurementMode
 import com.treesurvey.app.domain.model.MeasurementResult
@@ -24,11 +26,74 @@ class MeasurementCoordinator(
     /**
      * Process a photo captured directly by the Phone Camera through the full CV pipeline.
      */
-    suspend fun processPhoneCameraDbh(jpegBytes: ByteArray, rangeM: Float): MeasurementResult {
+    suspend fun processPhoneCameraDbh(
+        jpegBytes: ByteArray,
+        rangeM: Float,
+        focalLengthRatio: Float,
+        previewTrunkBounds: RectF,
+        cameraIntrinsicsAvailable: Boolean
+    ): MeasurementResult {
         val measurementId = UUID.randomUUID().toString()
         Log.i(TAG, "Processing Phone Camera DBH — id=$measurementId range=${rangeM}m")
-        val calibration = calibrationRepo.get()
-        val result = dbhProcessor.process(jpegBytes, rangeM, calibration, measurementId)
+        if (rangeM !in 0.5f..30f) {
+            return MeasurementResult.Error("Enter a measured camera-to-trunk distance between 0.5 m and 30 m")
+        }
+        if (!focalLengthRatio.isFinite() || focalLengthRatio <= 0f) {
+            return MeasurementResult.Error("Phone camera focal length is unavailable")
+        }
+
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, options)
+        if (options.outWidth <= 0 || options.outHeight <= 0) {
+            return MeasurementResult.Error("Failed to read the phone camera image")
+        }
+
+        val focalLengthPx = options.outWidth * focalLengthRatio
+        var detectionSample = 1
+        while (options.outWidth / detectionSample > 960) detectionSample *= 2
+        val detectionBitmap = BitmapFactory.decodeByteArray(
+            jpegBytes,
+            0,
+            jpegBytes.size,
+            BitmapFactory.Options().apply { inSampleSize = detectionSample }
+        ) ?: return MeasurementResult.Error("Failed to decode captured image for trunk confirmation")
+        val capturedDetection = YoloTreeDetector.detect(
+            detectionBitmap,
+            rangeM,
+            detectionBitmap.width * focalLengthRatio
+        )
+        detectionBitmap.recycle()
+        val capturedTrunk = capturedDetection.treeBox ?: return MeasurementResult.Error(
+            "Trunk was not detected in the captured image — align one clear trunk and retake"
+        )
+        val previewWidth = previewTrunkBounds.width().coerceAtLeast(0.001f)
+        val widthDisagreement = kotlin.math.abs(capturedTrunk.rect.width() - previewWidth) / previewWidth
+        if (capturedTrunk.confidence < 0.55f || widthDisagreement > 0.35f) {
+            return MeasurementResult.Error(
+                "Trunk boundaries changed during capture — hold steady and retake"
+            )
+        }
+
+        val calibration = com.treesurvey.app.network.model.CalibrationData(
+            calibrationId = if (cameraIntrinsicsAvailable) "PHONE-INTRINSICS" else "PHONE-OPTICS-ESTIMATE",
+            imageWidthPx = options.outWidth,
+            imageHeightPx = options.outHeight,
+            fx = focalLengthPx,
+            fy = focalLengthPx,
+            cx = options.outWidth / 2f,
+            cy = options.outHeight / 2f,
+            laserBoresightX = options.outWidth / 2f,
+            laserBoresightY = options.outHeight / 2f
+        )
+        val result = dbhProcessor.process(
+            jpegBytes = jpegBytes,
+            rangeM = rangeM,
+            calibration = calibration,
+            measurementId = measurementId,
+            trunkHintNormalized = capturedTrunk.rect,
+            additionalQualityFlags = if (cameraIntrinsicsAvailable) 0 else 0x08,
+            rangeStdM = maxOf(0.02f, rangeM * 0.02f)
+        )
         Log.i(TAG, "Phone Camera DBH result: $result")
         return result
     }
@@ -50,7 +115,10 @@ class MeasurementCoordinator(
 
         connectionManager.setProcessing()
         val calibration = calibrationRepo.get()
-        val result = dbhProcessor.process(jpegBytes, telemetry.rangeM, calibration, measurementId)
+        val rangeStdM = 0.008f + (1f - telemetry.rangeQuality.coerceIn(0f, 1f)) * 0.05f
+        val result = dbhProcessor.process(
+            jpegBytes, telemetry.rangeM, calibration, measurementId, rangeStdM = rangeStdM
+        )
 
         Log.i(TAG, "DBH result: $result")
         return result

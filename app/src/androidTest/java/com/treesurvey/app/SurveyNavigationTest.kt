@@ -1,0 +1,36 @@
+package com.treesurvey.app
+
+import android.graphics.Bitmap
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Rule
+import org.junit.Test
+import java.io.File
+
+class SurveyNavigationTest {
+    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test fun surveyMapAndRecordsRemainReachable() {
+        compose.waitUntil(15000) { compose.onAllNodesWithText("Your field workspace").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Measure trunk diameter").assertIsDisplayed()
+        screenshot("survey")
+        compose.onNodeWithText("Map", useUnmergedTree = true).performClick()
+        compose.onNodeWithText("Fit trees").assertIsDisplayed()
+        screenshot("map")
+        compose.onNodeWithText("Records", useUnmergedTree = true).performClick()
+        compose.onNodeWithText("Saved on this phone").assertIsDisplayed()
+        screenshot("records")
+        compose.onNodeWithText("Survey", useUnmergedTree = true).performClick()
+        compose.onNodeWithText("Measure trunk diameter").assertIsDisplayed()
+    }
+
+    private fun screenshot(name: String) {
+        compose.waitForIdle()
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val folder = File(instrumentation.targetContext.getExternalFilesDir(null), "screenshots").apply { mkdirs() }
+        val bitmap = instrumentation.uiAutomation.takeScreenshot()
+        File(folder, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
+    }
+}
