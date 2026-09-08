@@ -60,7 +60,7 @@ import java.util.concurrent.Executors
 
 private const val SHOW_ADVANCED_DBH_OVERLAY = false
 
-@ExperimentalCamera2Interop
+@androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
 @Composable
 fun DbhScreen(
     viewModel: DbhViewModel,
@@ -583,7 +583,7 @@ private data class PhoneCameraOptics(
     companion object {
         fun fallback() = PhoneCameraOptics(0.85f, 0.85f, false)
 
-        @ExperimentalCamera2Interop
+        @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
         fun from(cameraInfo: Camera2CameraInfo): PhoneCameraOptics {
             val intrinsic = cameraInfo.getCameraCharacteristic(
                 CameraCharacteristics.LENS_INTRINSIC_CALIBRATION

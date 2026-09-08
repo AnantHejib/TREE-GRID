@@ -80,7 +80,7 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: |
-            gradle :app:connectedDebugAndroidTest --console=plain
+            gradle :app:connectedDebugAndroidTest -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true --console=plain
             adb pull /sdcard/Android/data/com.treesurvey.app/files/screenshots screenshots
       - uses: actions/upload-artifact@v4
         if: always()
