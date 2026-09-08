@@ -17,6 +17,23 @@ class SurveyNavigationTest {
         screenshot("survey")
         compose.onNodeWithText("Map", useUnmergedTree = true).performClick()
         compose.onNodeWithText("Fit trees").assertIsDisplayed()
+        compose.onNodeWithText("Green: this phone  |  Blue: shared surveys. Tap a dot for details.").assertIsDisplayed()
+        var mapState = ""
+        compose.waitUntil(15000) {
+            compose.runOnIdle {
+                fun find(view: android.view.View): android.webkit.WebView? {
+                    if (view is android.webkit.WebView) return view
+                    if (view is android.view.ViewGroup) for (i in 0 until view.childCount) {
+                        find(view.getChildAt(i))?.let { return it }
+                    }
+                    return null
+                }
+                find(compose.activity.window.decorView)?.evaluateJavascript(
+                    "typeof window.setSurveys === 'function' && document.querySelectorAll('.leaflet-pane').length > 0"
+                ) { mapState = it }
+            }
+            mapState == "true"
+        }
         screenshot("map")
         compose.onNodeWithText("Records", useUnmergedTree = true).performClick()
         compose.onNodeWithText("Saved on this phone").assertIsDisplayed()

@@ -32,7 +32,7 @@ fun HomeScreen(viewModel: HomeViewModel, onNavigateDbh: () -> Unit,
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 SummaryNumber("Accepted", records.count { it.accepted }.toString(), Modifier.weight(1f))
-                SummaryNumber("Geotagged", records.count { it.accepted && it.latitude != null }.toString(), Modifier.weight(1f))
+                SummaryNumber("Located", records.count { it.accepted && it.latitude != null }.toString(), Modifier.weight(1f))
                 SummaryNumber("To review", records.count { !it.accepted }.toString(), Modifier.weight(1f))
             }
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary)) {
