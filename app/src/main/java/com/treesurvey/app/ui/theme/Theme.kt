@@ -41,10 +41,10 @@ private val LightColorScheme = lightColorScheme(
     primaryContainer     = Color(0xFFE3EFE6),
     onPrimaryContainer   = Color(0xFF004D40),
 
-    secondary            = Color(0xFFD97706),
+    secondary            = Color(0xFF245B45),
     onSecondary          = White,
-    secondaryContainer   = Color(0xFFFDE68A),
-    onSecondaryContainer = Color(0xFF78350F),
+    secondaryContainer   = Color(0xFFE3EFE6),
+    onSecondaryContainer = Color(0xFF204F3C),
 
     tertiary             = Color(0xFF2563EB),
     onTertiary           = White,
