@@ -110,14 +110,18 @@ object YoloTreeDetector {
         // Estimate focal length if not calibrated (standard phone ≈ frame width × 0.85)
         val fx = if (focalPx > 0f) focalPx else w * 0.85f
 
-        // Build fast luma grid (step = 4px for 60fps performance)
+        // Build a shared colour grid (step = 4px for real-time performance).
+        // Luma locates the initial paired edges; HSV then shapes the live contour.
         val step = 4
         val gridW = (w / step).toInt()
         val gridH = (h / step).toInt()
-        val luma = buildLumaGrid(bmp, gridW, gridH, step)
+        val colourGrid = buildColourGrid(bmp, gridW, gridH, step)
+        val luma = buildLumaGrid(colourGrid)
 
         // ── STAGE 1: Tree / Trunk Detection ───────────────────────────────────
-        val treeBox = detectTrunk(luma, gridW, gridH, w, h, step)
+        val treeBox = detectTrunk(luma, gridW, gridH, w, h, step)?.let {
+            refineLiveTrunkWithHsv(it, colourGrid, gridW, gridH, w)
+        }
 
         // ── STAGE 2: Branch Detection (nested inside tree box) ─────────────────
         val branchBox = if (treeBox != null) detectBranch(luma, gridW, gridH, w, h, step, treeBox) else null
@@ -429,17 +433,62 @@ object YoloTreeDetector {
 
     // ── Utilities ─────────────────────────────────────────────────────────────
 
-    private fun buildLumaGrid(bmp: Bitmap, gridW: Int, gridH: Int, step: Int): FloatArray {
-        val luma = FloatArray(gridW * gridH)
+    private fun buildColourGrid(bmp: Bitmap, gridW: Int, gridH: Int, step: Int): IntArray {
+        val pixels = IntArray(gridW * gridH)
         for (gy in 0 until gridH) {
             for (gx in 0 until gridW) {
-                val px = bmp.getPixel(gx * step, gy * step)
-                luma[gy * gridW + gx] = (0.299f * Color.red(px) +
-                        0.587f * Color.green(px) +
-                        0.114f * Color.blue(px))
+                pixels[gy * gridW + gx] = bmp.getPixel(gx * step, gy * step)
             }
         }
-        return luma
+        return pixels
+    }
+
+    private fun buildLumaGrid(pixels: IntArray): FloatArray = FloatArray(pixels.size) { index ->
+        val px = pixels[index]
+        0.299f * Color.red(px) + 0.587f * Color.green(px) + 0.114f * Color.blue(px)
+    }
+
+    private fun refineLiveTrunkWithHsv(
+        proposal: DetectionBox,
+        pixels: IntArray,
+        gridW: Int,
+        gridH: Int,
+        frameW: Float
+    ): DetectionBox {
+        val proposalLeft = (proposal.rect.left * gridW).toInt().coerceIn(0, gridW - 2)
+        val proposalRight = (proposal.rect.right * gridW).toInt().coerceIn(proposalLeft + 1, gridW)
+        val top = (proposal.rect.top * gridH).toInt().coerceIn(0, gridH - 2)
+        val bottom = (proposal.rect.bottom * gridH).toInt().coerceIn(top + 1, gridH)
+        val evidence = HsvTrunkRefiner.buildEvidence(
+            pixels, gridW, gridH, proposalLeft, proposalRight, top, bottom
+        ) ?: return proposal
+        if (evidence.profile.reliability < 0.30f) return proposal
+
+        val proposalWidth = proposalRight - proposalLeft
+        val centre = (proposalLeft + proposalRight) / 2
+        val rows = (0..8).map { top + ((bottom - top - 1) * it / 8) }
+        val bounds = rows.map { row ->
+            HsvTrunkRefiner.estimateBounds(
+                evidence.likelihood, gridW, gridH,
+                (row - 2).coerceAtLeast(top), (row + 3).coerceAtMost(bottom), centre
+            )?.takeIf { (left, right) ->
+                (right - left) in (proposalWidth * 0.55f).toInt()..(proposalWidth * 1.45f).toInt()
+            } ?: (proposalLeft to proposalRight)
+        }
+        val leftPoints = rows.indices.map { i -> PointF(bounds[i].first.toFloat() / gridW, rows[i].toFloat() / gridH) }
+        val rightPoints = rows.indices.reversed().map { i -> PointF(bounds[i].second.toFloat() / gridW, rows[i].toFloat() / gridH) }
+        val medianLeft = bounds.map { it.first }.sorted()[bounds.size / 2]
+        val medianRight = bounds.map { it.second }.sorted()[bounds.size / 2]
+        val left = (proposalLeft * 0.45f + medianLeft * 0.55f) / gridW
+        val right = (proposalRight * 0.45f + medianRight * 0.55f) / gridW
+        val widthFraction = (right - left).coerceAtLeast(0.01f)
+        return proposal.copy(
+            rect = RectF(left, proposal.rect.top, right, proposal.rect.bottom),
+            contourPolyline = leftPoints + rightPoints,
+            widthFraction = widthFraction,
+            widthPx = widthFraction * frameW,
+            confidence = (proposal.confidence * 0.8f + evidence.profile.reliability * 0.2f).coerceIn(0f, 0.97f)
+        )
     }
 
     private fun smoothArray(arr: FloatArray, radius: Int): FloatArray {
