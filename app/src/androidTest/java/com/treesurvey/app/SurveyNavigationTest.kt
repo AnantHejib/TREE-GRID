@@ -50,6 +50,18 @@ class SurveyNavigationTest {
         val folder = File(instrumentation.targetContext.getExternalFilesDir(null), "screenshots").apply { mkdirs() }
         val bitmap = instrumentation.uiAutomation.takeScreenshot()
         File(folder, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        if (name == "map") {
+            var drawn = 0
+            var total = 0
+            for (y in bitmap.height / 4 until bitmap.height / 2 step 4) {
+                for (x in bitmap.width / 4 until bitmap.width * 3 / 4 step 4) {
+                    val color = bitmap.getPixel(x, y)
+                    if (android.graphics.Color.red(color) < 245 || android.graphics.Color.green(color) < 245 || android.graphics.Color.blue(color) < 245) drawn++
+                    total++
+                }
+            }
+            org.junit.Assert.assertTrue("Map surface must draw visible content, not a blank white area", drawn > total / 20)
+        }
         bitmap.recycle()
     }
 }

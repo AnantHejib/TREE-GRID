@@ -8,6 +8,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -30,11 +31,16 @@ fun SurveyMapScreen(viewModel: SurveyMapViewModel, onBack: () -> Unit, onRecords
     val latestPoints by rememberUpdatedState(points)
     DisposableEffect(Unit) { onDispose { mapView?.stopLoading(); mapView?.destroy(); mapView = null } }
     SurveyScaffold("Survey map", "Tree locations", SurveyTab.MAP, onSurvey = onBack, onRecords = onRecords) { padding ->
-        Column(Modifier.padding(padding)) {
+        Column(Modifier.fillMaxSize().padding(padding)) {
             Text("Green: this phone  |  Blue: shared surveys. Tap a dot for details.", modifier = Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
-            AndroidView(modifier = Modifier.weight(1f).fillMaxWidth(), factory = { ctx ->
+            AndroidView(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds(), factory = { ctx ->
                 WebView(ctx).apply {
                     mapView = this
+                    layoutParams = android.view.ViewGroup.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+                    // Android 10 WebView can lose its hardware surface inside Compose navigation.
+                    if (android.os.Build.VERSION.SDK_INT <= 29) setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
                     settings.javaScriptEnabled = true
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
