@@ -13,6 +13,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
 import kotlin.math.*
 
 private const val TAG = "DbhProcessor"
