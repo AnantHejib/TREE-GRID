@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -244,6 +245,22 @@ fun DbhScreen(
                     val rw = treeBox.rect.width() * w
                     val rh = treeBox.rect.height() * h
 
+                    // Live instance-style highlight: the brown fill identifies
+                    // the selected trunk while the outline keeps it visible over bark.
+                    val trunkPath = Path().apply {
+                        val points = treeBox.contourPolyline
+                        if (points.size > 2) {
+                            moveTo(points.first().x * w, points.first().y * h)
+                            points.drop(1).forEach { lineTo(it.x * w, it.y * h) }
+                            close()
+                        } else {
+                            addRect(Rect(rx, ry, rx + rw, ry + rh))
+                        }
+                    }
+                    drawPath(trunkPath, color = Color.Black.copy(alpha = 0.40f), style = Stroke(9f))
+                    drawPath(trunkPath, color = color.copy(alpha = 0.30f))
+                    drawPath(trunkPath, color = color, style = Stroke(5f))
+
                     // DBH caliper band at keypoint[1]
                     val dbhKp = treeBox.keypoints.getOrNull(1)
                     if (dbhKp != null) {
@@ -321,13 +338,11 @@ fun DbhScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (SHOW_ADVANCED_DBH_OVERLAY) {
-                    DetectionChip(
-                        label = "TRUNK",
-                    value = det.treeBox?.let { "${(it.confidence * 100).toInt()}%" } ?: "—",
-                        color = Color(YoloTreeDetector.ClassLabel.TREE_TRUNK.colorHex)
-                    )
-                }
+                DetectionChip(
+                    label = "TRUNK",
+                    value = det.treeBox?.let { "DETECTED ${(it.confidence * 100).toInt()}%" } ?: "SEARCHING",
+                    color = Color(YoloTreeDetector.ClassLabel.TREE_TRUNK.colorHex)
+                )
                 DetectionChip(
                     label = "ALIGN",
                     value = when (trunkAlignment) {

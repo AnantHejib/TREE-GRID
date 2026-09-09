@@ -210,8 +210,9 @@ fun ArTreeTrackingScreen(
                             poly.lineTo(p.x * screenW, p.y * screenH)
                         }
                         poly.close()
-                        drawPath(poly, color = trunkColor.copy(alpha = 0.12f))
-                        drawPath(poly, color = trunkColor.copy(alpha = 0.60f), style = Stroke(2f))
+                        drawPath(poly, color = Color.Black.copy(alpha = 0.40f), style = Stroke(8f))
+                        drawPath(poly, color = trunkColor.copy(alpha = 0.30f))
+                        drawPath(poly, color = trunkColor, style = Stroke(5f))
                     }
 
                     // Trunk keypoints (DBH band at keypoint[1])

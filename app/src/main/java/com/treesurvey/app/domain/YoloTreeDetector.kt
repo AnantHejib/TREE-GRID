@@ -42,7 +42,7 @@ object YoloTreeDetector {
     // ── Class Definitions ──────────────────────────────────────────────────────
 
     enum class ClassLabel(val displayName: String, val colorHex: Long) {
-        TREE_TRUNK("tree_trunk", 0xFF00C9A7),    // Forest Teal
+        TREE_TRUNK("tree_trunk", 0xFFB86A34),    // Brown live trunk highlight
         MAIN_BRANCH("main_branch", 0xFF4D9EFF),  // Electric Blue
         FORK_JUNCTION("fork_junction", 0xFFFFB830), // Amber
         CANOPY("canopy", 0xFF39E079)             // Sensor Green

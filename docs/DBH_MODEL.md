@@ -19,6 +19,8 @@ The selected model path is now a custom, one-class **YOLO11s-seg** model. It is 
 
 The live `YoloTreeDetector` remains a fast classical paired-boundary detector for camera guidance. Captured-image processing automatically loads `yolo11s_trunk_seg.tflite` when present. Measurements carry quality flag `0x10` when the model is absent or rejected.
 
+When a live trunk is detected, the camera feed renders its proposed contour with a translucent brown fill and a thick brown boundary. This gives immediate operator guidance. The saved DBH still comes from the captured full-resolution image, adaptive HSV evidence and high-resolution boundary refinement rather than from the display overlay.
+
 Train and export with `training/yolo11s_seg/train_export.py`. Stock COCO weights are only the starting checkpoint; they are not a trained trunk-boundary solution.
 
 The reproducible training flow is:
