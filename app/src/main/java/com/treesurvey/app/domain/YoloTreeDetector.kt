@@ -192,7 +192,7 @@ object YoloTreeDetector {
         val smoothed = smoothArray(colScore, 2)
         val baseline = smoothed.sorted()[gridW / 2].coerceAtLeast(1f)
         val minWidth = (gridW * 0.12f).toInt()
-        val maxWidth = (gridW * 0.72f).toInt()
+        val maxWidth = (gridW * 0.56f).toInt()
         // Find off-centre trunks too, so the UI can guide the operator towards them.
         val leftRange = (gridW * 0.06f).toInt() until (gridW * 0.82f).toInt()
         val rightRange = (gridW * 0.18f).toInt() until (gridW * 0.94f).toInt()
@@ -454,40 +454,56 @@ object YoloTreeDetector {
         gridW: Int,
         gridH: Int,
         frameW: Float
-    ): DetectionBox {
+    ): DetectionBox? {
         val proposalLeft = (proposal.rect.left * gridW).toInt().coerceIn(0, gridW - 2)
         val proposalRight = (proposal.rect.right * gridW).toInt().coerceIn(proposalLeft + 1, gridW)
-        val top = (proposal.rect.top * gridH).toInt().coerceIn(0, gridH - 2)
-        val bottom = (proposal.rect.bottom * gridH).toInt().coerceIn(top + 1, gridH)
+        val proposalTop = (proposal.rect.top * gridH).toInt().coerceIn(0, gridH - 2)
+        val proposalBottom = (proposal.rect.bottom * gridH).toInt().coerceIn(proposalTop + 1, gridH)
+        // Learn bark near the DBH/lower-stem band. The upper proposal often
+        // contains branches and sky; the very bottom often contains grass.
+        val top = proposalTop + ((proposalBottom - proposalTop) * 0.42f).toInt()
+        val bottom = proposalTop + ((proposalBottom - proposalTop) * 0.78f).toInt()
         val evidence = HsvTrunkRefiner.buildEvidence(
             pixels, gridW, gridH, proposalLeft, proposalRight, top, bottom
-        ) ?: return proposal
-        if (evidence.profile.reliability < 0.30f) return proposal
+        ) ?: return null
+        if (evidence.profile.reliability < 0.42f) return null
 
         val proposalWidth = proposalRight - proposalLeft
         val centre = (proposalLeft + proposalRight) / 2
+        val margin = (proposalWidth * 0.18f).toInt()
+        val searchLeft = (proposalLeft - margin).coerceAtLeast(1)
+        val searchRight = (proposalRight + margin).coerceAtMost(gridW - 2)
         val rows = (0..8).map { top + ((bottom - top - 1) * it / 8) }
-        val bounds = rows.map { row ->
-            HsvTrunkRefiner.estimateBounds(
+        val validated = rows.mapNotNull { row ->
+            HsvTrunkRefiner.validateBounds(
                 evidence.likelihood, gridW, gridH,
-                (row - 2).coerceAtLeast(top), (row + 3).coerceAtMost(bottom), centre
-            )?.takeIf { (left, right) ->
-                (right - left) in (proposalWidth * 0.55f).toInt()..(proposalWidth * 1.45f).toInt()
-            } ?: (proposalLeft to proposalRight)
+                (row - 2).coerceAtLeast(top), (row + 3).coerceAtMost(bottom), centre,
+                searchLeft, searchRight
+            )?.takeIf { bound ->
+                (bound.right - bound.left) in (proposalWidth * 0.42f).toInt()..(proposalWidth * 1.20f).toInt()
+            }?.let { row to it }
         }
-        val leftPoints = rows.indices.map { i -> PointF(bounds[i].first.toFloat() / gridW, rows[i].toFloat() / gridH) }
-        val rightPoints = rows.indices.reversed().map { i -> PointF(bounds[i].second.toFloat() / gridW, rows[i].toFloat() / gridH) }
-        val medianLeft = bounds.map { it.first }.sorted()[bounds.size / 2]
-        val medianRight = bounds.map { it.second }.sorted()[bounds.size / 2]
-        val left = (proposalLeft * 0.45f + medianLeft * 0.55f) / gridW
-        val right = (proposalRight * 0.45f + medianRight * 0.55f) / gridW
+        if (validated.size < 6) return null
+        val widths = validated.map { it.second.right - it.second.left }
+        val medianWidth = widths.sorted()[widths.size / 2]
+        val widthDeviation = widths.map { abs(it - medianWidth) }.sorted()[widths.size / 2]
+        if (widthDeviation > medianWidth * 0.22f) return null
+
+        val leftPoints = validated.map { (row, bound) -> PointF(bound.left.toFloat() / gridW, row.toFloat() / gridH) }
+        val rightPoints = validated.asReversed().map { (row, bound) -> PointF(bound.right.toFloat() / gridW, row.toFloat() / gridH) }
+        val medianLeft = validated.map { it.second.left }.sorted()[validated.size / 2]
+        val medianRight = validated.map { it.second.right }.sorted()[validated.size / 2]
+        val left = medianLeft.toFloat() / gridW
+        val right = medianRight.toFloat() / gridW
         val widthFraction = (right - left).coerceAtLeast(0.01f)
+        val hsvConfidence = (validated.map { it.second.contrast }.average().toFloat() * 2.5f).coerceIn(0f, 1f)
         return proposal.copy(
-            rect = RectF(left, proposal.rect.top, right, proposal.rect.bottom),
+            rect = RectF(left, top.toFloat() / gridH, right, bottom.toFloat() / gridH),
             contourPolyline = leftPoints + rightPoints,
             widthFraction = widthFraction,
             widthPx = widthFraction * frameW,
-            confidence = (proposal.confidence * 0.8f + evidence.profile.reliability * 0.2f).coerceIn(0f, 0.97f)
+            confidence = (proposal.confidence * 0.45f + evidence.profile.reliability * 0.25f + hsvConfidence * 0.30f)
+                .coerceIn(0f, 0.97f)
         )
     }
 

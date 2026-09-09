@@ -10,13 +10,19 @@
 
 ## Photos and survey map
 
-The app now uses a plain field-survey interface and supports annotated **Save to Photos**, per-tree **PDF reports**, optional foreground GPS geotags, manually corrected tree coordinates, and a map of accepted DBH survey points. Existing records are preserved by the Room v1-to-v2 migration.
+The app supports annotated **Save to Photos**, per-tree **PDF reports**, foreground phone GPS geotags, manually corrected tree coordinates, and a map of accepted tree survey points. Existing records are preserved by the Room v1-to-v2 migration.
 
-The startup screen lets a surveyor connect an ESP32 TreePod or continue with the phone. The main workflow creates a tree with DBH and location first, then attaches height and crown measurements to that same tree ID. The map renders one dot per tree and includes the linked measurements in its popup. Profile and settings are available from the account icon; dark appearance, location requirement, automatic calibration, and advanced CV diagnostics are stored locally. The sign-in/sign-up form is a UI integration point and requires a real authentication API before accounts can be used.
+The startup screen lets a surveyor connect an ESP32 TreePod or continue with the phone. The main workflow creates a tree with DBH and location first, then attaches height and crown measurements to that same tree ID. The map renders one dot per tree and includes the linked measurements in its popup. Profile and settings are available from the account icon; dark appearance, location requirement, automatic calibration, and advanced CV diagnostics are stored locally. The supplied cloud API powers the sign-in/sign-up form and synchronizes records and annotated photos between phones after deployment.
 
 Read the [field workflow and device checks](docs/SURVEY_WORKFLOW.md) and [PostGIS server setup](server/README.md). The map works with local points; shared cross-device surveys require deployment of the supplied authenticated API and PostGIS database. Phone GPS is explicitly labelled as a surveyor-position estimate.
 
 The matching ESP32 PlatformIO environment is in [`firmware/treepod-esp32`](firmware/treepod-esp32/README.md). Its network protocol is ready; sensor and camera drivers must be filled in after the exact TreePod board modules and pins are selected.
+
+## Multi-phone cloud sync
+
+The included server now supports account signup/login, Argon2 password hashes, signed sessions, PostGIS tree records, and persistent annotated photo storage. Enter the deployed HTTPS address in **Profile & settings** on every phone. Accepted located trees upload automatically; the app refreshes when it resumes and also provides manual sync actions. Android encrypts the session token with Android Keystore. A live server, domain, TLS certificate, database, and photo volume must still be deployed using [`server/README.md`](server/README.md).
+
+On Android 10 and newer, saving the app's own images to `Pictures/TreeGrid` through MediaStore does not require broad photo-library access. The app requests camera and foreground location together for DBH, writes only its own exported image, and uses the system document picker for PDF destinations.
 
 ## What it does
 

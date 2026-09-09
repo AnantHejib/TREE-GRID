@@ -15,6 +15,7 @@ object AppSettings {
     var showAdvancedOverlay by mutableStateOf(false); private set
     var profileName by mutableStateOf("Guest surveyor"); private set
     var profileEmail by mutableStateOf(""); private set
+    var cloudServerUrl by mutableStateOf(""); private set
 
     fun initialize(appContext: Context) {
         context = appContext.applicationContext
@@ -24,6 +25,7 @@ object AppSettings {
         showAdvancedOverlay = prefs.getBoolean("advanced_overlay", false)
         profileName = prefs.getString("profile_name", "Guest surveyor") ?: "Guest surveyor"
         profileEmail = prefs.getString("profile_email", "") ?: ""
+        cloudServerUrl = prefs.getString("cloud_server_url", "") ?: ""
         ThemeState.setDarkMode(prefs.getBoolean("dark_mode", true), persist = false)
     }
 
@@ -35,6 +37,11 @@ object AppSettings {
         profileEmail = email.trim()
         context?.getSharedPreferences(FILE, Context.MODE_PRIVATE)?.edit()
             ?.putString("profile_name", profileName)?.putString("profile_email", profileEmail)?.apply()
+    }
+    fun updateCloudServerUrl(value: String) {
+        cloudServerUrl = value.trim().trimEnd('/')
+        context?.getSharedPreferences(FILE, Context.MODE_PRIVATE)?.edit()
+            ?.putString("cloud_server_url", cloudServerUrl)?.apply()
     }
     fun persistDarkMode(value: Boolean) { save("dark_mode", value) }
     private fun save(key: String, value: Boolean) {

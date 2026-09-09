@@ -11,6 +11,7 @@ server/.env
 server/.venv/
 server/.deps/
 server/.pytest_cache/
+server/.pytest-tmp/
 
 # IDE
 .idea/

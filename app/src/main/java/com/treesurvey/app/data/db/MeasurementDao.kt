@@ -19,6 +19,9 @@ interface MeasurementDao {
     @Query("SELECT * FROM measurements WHERE measurementId = :id LIMIT 1")
     suspend fun getById(id: String): MeasurementEntity?
 
+    @Query("SELECT * FROM measurements WHERE sessionId = :sessionId AND mode = :mode AND accepted = 1 ORDER BY timestampMs DESC LIMIT 1")
+    suspend fun getAcceptedBySessionAndMode(sessionId: String, mode: MeasurementMode): MeasurementEntity?
+
     @Query("UPDATE measurements SET accepted = :accepted WHERE measurementId = :id")
     suspend fun updateAccepted(id: String, accepted: Boolean)
 

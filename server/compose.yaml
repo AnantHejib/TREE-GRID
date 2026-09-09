@@ -19,6 +19,10 @@ services:
       DATABASE_URL: postgresql://treegrid:${POSTGRES_PASSWORD:?Set password}@database:5432/treegrid
       SURVEY_READ_TOKEN: ${SURVEY_READ_TOKEN:?Set a read token}
       SURVEY_WRITE_TOKEN: ${SURVEY_WRITE_TOKEN:?Set a separate write token}
+      JWT_SECRET: ${JWT_SECRET:?Set a random JWT signing secret}
+      PHOTO_DIR: /data/photos
+    volumes:
+      - survey_photos:/data/photos
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -26,3 +30,4 @@ services:
         condition: service_healthy
 volumes:
   survey_data:
+  survey_photos:

@@ -13,6 +13,7 @@ import coil.compose.AsyncImage
 import com.treesurvey.app.data.db.MeasurementEntity
 import com.treesurvey.app.domain.model.MeasurementMode
 import com.treesurvey.app.ui.viewmodels.HistoryViewModel
+import com.treesurvey.app.network.CloudSyncManager
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
@@ -22,9 +23,20 @@ fun HistoryScreen(viewModel: HistoryViewModel, onBack: () -> Unit, onMap: () -> 
     val measurements by viewModel.measurements.collectAsState()
     val error by viewModel.errorMessage.collectAsState()
     val filter by viewModel.filterMode.collectAsState()
+    val syncing by CloudSyncManager.syncing.collectAsState()
+    val syncStatus by CloudSyncManager.status.collectAsState()
     var deleteTarget by remember { mutableStateOf<MeasurementEntity?>(null) }
     SurveyScaffold("Records", "Saved on this phone", SurveyTab.RECORDS, onSurvey = onBack, onMap = onMap) { padding ->
         Column(Modifier.padding(padding).padding(horizontal = 20.dp)) {
+            if (CloudSyncManager.isSignedIn()) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(syncStatus, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(enabled = !syncing, onClick = CloudSyncManager::requestSync) {
+                        Text(if (syncing) "Syncing" else "Sync")
+                    }
+                }
+            }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item { FilterChip(selected = filter == null, onClick = { viewModel.setFilter(null) }, label = { Text("All") }) }
                 items(MeasurementMode.values().toList()) { mode ->

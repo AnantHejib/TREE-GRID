@@ -13,12 +13,15 @@ WRITE = "w" * 40
 def tokens(monkeypatch):
     monkeypatch.setenv("SURVEY_READ_TOKEN", READ)
     monkeypatch.setenv("SURVEY_WRITE_TOKEN", WRITE)
+    monkeypatch.setenv("JWT_SECRET", "j" * 64)
 
 def feature():
     return {"type": "Feature", "geometry": {"type": "Point", "coordinates": [73.8567, 18.5204]},
             "properties": {"id": "11111111-1111-4111-8111-111111111111", "timestamp_ms": 1788840000000,
              "dbh_cm": 28.4, "confidence_percent": 86, "quality_flags": 16, "accuracy_m": 7.0,
-             "location_timestamp_ms": 1788840000000, "location_source": "phone_gps"}}
+             "location_timestamp_ms": 1788840000000, "location_source": "phone_gps",
+             "tree_id": "22222222-2222-4222-8222-222222222222", "height_m": 14.2,
+             "crown_width_m": 7.1}}
 
 def collection(item=None):
     return {"type": "FeatureCollection", "features": [item or feature()]}
@@ -58,7 +61,7 @@ def test_upload_uses_longitude_then_latitude_and_upsert(monkeypatch):
 
 def test_read_geojson_and_pagination(monkeypatch):
     p = feature()["properties"]
-    rows = [dict(p, id=UUID(int=i), longitude=73.8567, latitude=18.5204) for i in [1, 2]]
+    rows = [dict(p, id=UUID(int=i), tree_id=UUID(p["tree_id"]), longitude=73.8567, latitude=18.5204) for i in [1, 2]]
     class Result:
         def fetchall(self): return rows
     class Connection:
@@ -70,6 +73,49 @@ def test_read_geojson_and_pagination(monkeypatch):
     assert payload["features"][0]["geometry"]["coordinates"] == [73.8567, 18.5204]
     assert payload["next_after"] == str(UUID(int=1))
     assert len(payload["features"]) == 1
+
+def test_signup_hashes_password_and_returns_user_token(monkeypatch):
+    calls = []
+    class Result:
+        def __init__(self, row=None): self.row = row
+        def fetchone(self): return self.row
+    class Connection:
+        def execute(self, query, params):
+            calls.append((query, params))
+            return Result(None)
+    @contextmanager
+    def database(): yield Connection()
+    monkeypatch.setattr(api, "database", database)
+    response = client.post("/auth/signup", json={"email": "FIELD@example.com", "password": "correct-horse-42", "display_name": "Field User"})
+    assert response.status_code == 200
+    assert response.json()["token_type"] == "bearer"
+    insert = next(params for query, params in calls if "INSERT INTO app_users" in query)
+    assert insert[1] == "field@example.com"
+    assert insert[3] != "correct-horse-42"
+    assert api.password_hash.verify("correct-horse-42", insert[3])
+
+def test_cloud_photo_upload_is_authenticated_and_persistent(monkeypatch, tmp_path):
+    calls = []
+    class Result:
+        def fetchone(self): return None
+    class Connection:
+        def execute(self, query, params):
+            calls.append((query, params))
+            return Result()
+    @contextmanager
+    def database(): yield Connection()
+    monkeypatch.setattr(api, "database", database)
+    monkeypatch.setenv("PHOTO_DIR", str(tmp_path))
+    user_id = UUID("33333333-3333-4333-8333-333333333333")
+    token = api.create_access_token(user_id)
+    jpeg = b"\xff\xd8\xff\xe0treegrid-test\xff\xd9"
+    response = client.post("/cloud/trees", data={"metadata": __import__("json").dumps(feature())},
+                           files={"photo": ("tree.jpg", jpeg, "image/jpeg")},
+                           headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 200
+    assert response.json()["photo_uploaded"] is True
+    assert (tmp_path / "11111111-1111-4111-8111-111111111111.jpg").read_bytes() == jpeg
+    assert any("INSERT INTO tree_surveys" in query and params[2] == user_id for query, params in calls)
 
 @pytest.mark.skipif(not os.getenv("TREEGRID_INTEGRATION_TEST"), reason="Requires a disposable PostGIS database and schema")
 def test_real_postgis_round_trip():

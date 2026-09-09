@@ -25,6 +25,12 @@ object HsvTrunkRefiner {
 
     data class Evidence(val profile: Profile, val likelihood: FloatArray)
 
+    data class ValidatedBounds(
+        val left: Int,
+        val right: Int,
+        val contrast: Float
+    )
+
     fun buildEvidence(
         argb: IntArray,
         width: Int,
@@ -91,7 +97,9 @@ object HsvTrunkRefiner {
         height: Int,
         rowFrom: Int,
         rowTo: Int,
-        centreX: Int
+        centreX: Int,
+        searchLeft: Int = 0,
+        searchRight: Int = width - 1
     ): Pair<Int, Int>? {
         if (width < 3 || height < 1 || likelihood.size != width * height) return null
         val from = rowFrom.coerceIn(0, height - 1)
@@ -102,25 +110,61 @@ object HsvTrunkRefiner {
             for (y in from until to) sum += likelihood[y * width + x]
             scores[x] = sum / (to - from)
         }
-        val centre = centreX.coerceIn(1, width - 2)
+        val allowedLeft = searchLeft.coerceIn(1, width - 2)
+        val allowedRight = searchRight.coerceIn(allowedLeft + 1, width - 1)
+        val centre = centreX.coerceIn(allowedLeft, allowedRight - 1)
         val centreScore = scores.slice((centre - 2).coerceAtLeast(0)..(centre + 2).coerceAtMost(width - 1)).average().toFloat()
         if (centreScore < 0.42f) return null
         val threshold = (centreScore * 0.62f).coerceIn(0.42f, 0.68f)
         var left = centre
         var gaps = 0
-        while (left > 1 && gaps < 2) {
+        while (left > allowedLeft && gaps < 2) {
             left--
             gaps = if (scores[left] < threshold) gaps + 1 else 0
         }
         var right = centre
         gaps = 0
-        while (right < width - 2 && gaps < 2) {
+        while (right < allowedRight && gaps < 2) {
             right++
             gaps = if (scores[right] < threshold) gaps + 1 else 0
         }
         left = (left + 1).coerceAtMost(centre - 1)
         right = (right - 1).coerceAtLeast(centre + 1)
         return if (right - left >= 4) left to right else null
+    }
+
+    /** Accepts a colour span only when bark-like pixels are stronger inside both
+     * boundaries than immediately outside them. This rejects screen frames,
+     * poles, walls, and other long vertical luminance edges. */
+    fun validateBounds(
+        likelihood: FloatArray,
+        width: Int,
+        height: Int,
+        rowFrom: Int,
+        rowTo: Int,
+        centreX: Int,
+        searchLeft: Int,
+        searchRight: Int
+    ): ValidatedBounds? {
+        val bounds = estimateBounds(likelihood, width, height, rowFrom, rowTo, centreX, searchLeft, searchRight)
+            ?: return null
+        val from = rowFrom.coerceIn(0, height - 1)
+        val to = rowTo.coerceIn(from + 1, height)
+        val inset = max(1, (bounds.second - bounds.first) / 14)
+        var inside = 0f
+        var outside = 0f
+        var samples = 0
+        for (y in from until to) {
+            val offset = y * width
+            inside += likelihood[offset + (bounds.first + inset).coerceAtMost(width - 1)]
+            inside += likelihood[offset + (bounds.second - inset).coerceAtLeast(0)]
+            outside += likelihood[offset + (bounds.first - inset).coerceAtLeast(0)]
+            outside += likelihood[offset + (bounds.second + inset).coerceAtMost(width - 1)]
+            samples += 2
+        }
+        if (samples == 0) return null
+        val contrast = inside / samples - outside / samples
+        return if (contrast >= 0.10f) ValidatedBounds(bounds.first, bounds.second, contrast) else null
     }
 
     fun rgbToHsv(argb: Int): FloatArray {

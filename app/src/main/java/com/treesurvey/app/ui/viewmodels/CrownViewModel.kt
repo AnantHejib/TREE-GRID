@@ -9,6 +9,7 @@ import com.treesurvey.app.domain.TreeSurveySession
 import com.treesurvey.app.domain.model.MeasurementMode
 import com.treesurvey.app.domain.model.MeasurementResult
 import com.treesurvey.app.network.TelemetryStore
+import com.treesurvey.app.network.CloudSyncManager
 import com.treesurvey.app.network.model.TelemetryFrame
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -95,6 +96,7 @@ class CrownViewModel(
                     accepted = true
                 )
             )
+            CloudSyncManager.requestSync()
             reset()
             onSaved()
         }

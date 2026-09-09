@@ -28,7 +28,9 @@ object SurveyApiClient {
             .put("crown_width_m", crown?.derivedValueCm?.div(100f) ?: JSONObject.NULL)
             .put("quality_flags", m.qualityFlags).put("accuracy_m", m.locationAccuracyM ?: JSONObject.NULL)
             .put("location_timestamp_ms", m.locationTimestampMs ?: JSONObject.NULL)
-            .put("location_source", m.locationSource ?: "manual").put("origin", "local"))
+            .put("location_source", m.locationSource ?: "manual")
+            .put("owner_name", if (m.modelVersion == "CLOUD") m.deviceSerial else JSONObject.NULL)
+            .put("origin", if (m.modelVersion == "CLOUD") "server" else "local"))
     }
 
     private fun request(base: String, token: String): Request.Builder {

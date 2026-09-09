@@ -94,11 +94,15 @@ fun DbhScreen(
         )
     }
     val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { isGranted -> hasCameraPermission = isGranted }
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants -> hasCameraPermission = grants[Manifest.permission.CAMERA] == true }
 
     LaunchedEffect(Unit) {
-        if (!hasCameraPermission) permissionLauncher.launch(Manifest.permission.CAMERA)
+        if (!hasCameraPermission) permissionLauncher.launch(arrayOf(
+            Manifest.permission.CAMERA,
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ))
     }
 
     // ── Live YOLO Detection Results ─────────────────────────────────────
@@ -209,7 +213,11 @@ fun DbhScreen(
                     Text("Kinetics TreeGrid needs camera access to capture tree trunk images and compute DBH.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                     Spacer(Modifier.height(20.dp))
                     Button(
-                        onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                        onClick = { permissionLauncher.launch(arrayOf(
+                            Manifest.permission.CAMERA,
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION
+                        )) },
                         colors = ButtonDefaults.buttonColors(containerColor = ForestTeal, contentColor = BgDeep)
                     ) { Text("Enable Phone Camera", fontWeight = FontWeight.Bold) }
                 }

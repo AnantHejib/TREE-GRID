@@ -23,6 +23,9 @@ class HsvTrunkRefinerTest {
         val bounds = HsvTrunkRefiner.estimateBounds(result.likelihood, width, height, 5, 25, 40)!!
         assertTrue(bounds.first in 23..27)
         assertTrue(bounds.second in 52..56)
+        val validated = HsvTrunkRefiner.validateBounds(result.likelihood, width, height, 5, 25, 40, 15, 65)
+        assertNotNull(validated)
+        assertTrue(validated!!.contrast > 0.3f)
     }
 
     @Test fun lowSaturationGreyBarkDoesNotDependOnMeaninglessHue() {
@@ -34,6 +37,12 @@ class HsvTrunkRefinerTest {
     @Test fun hueConversionHandlesRedWrapAround() {
         val nearRed = HsvTrunkRefiner.rgbToHsv(rgb(255, 5, 20))
         assertTrue(nearRed[0] > 350f || nearRed[0] < 10f)
+    }
+
+    @Test fun uniformRegionCannotPretendToHaveTwoTrunkEdges() {
+        val likelihood = FloatArray(80 * 30) { 0.9f }
+        val bounds = HsvTrunkRefiner.validateBounds(likelihood, 80, 30, 5, 25, 40, 10, 70)
+        assertTrue(bounds == null)
     }
 
     private fun rgb(r: Int, g: Int, b: Int) = (0xff shl 24) or (r shl 16) or (g shl 8) or b

@@ -1,22 +1,32 @@
 # TreeGrid shared survey service
 
-The Android app works locally without this service. To share tree dots between phones, deploy this API with PostgreSQL/PostGIS. It stores accepted DBH measurements and their coordinates, not photos or PDF files. The map itself runs in the Android app; PostGIS stores the spatial data.
+The Android app works locally without this service. To share tree records between phones, deploy this API with PostgreSQL/PostGIS and its persistent photo volume. Signed-in phones upload accepted DBH records, linked height/crown measurements, coordinates, and annotated JPEG evidence. The map runs in the Android app; PostGIS stores spatial data and the server photo volume stores evidence images.
 
 ## Start a new server
 
 1. Install Docker with Compose on the server.
-2. Copy `.env.example` to `.env`. Fill the three values with different long, random, URL-safe strings. Read and write tokens must each contain at least 32 characters. Do not commit `.env` or put the database password in the Android app.
+2. Copy `.env.example` to `.env`. Fill the database password, separate legacy read/write tokens, and `JWT_SECRET` with different long, random values. Each token and the JWT secret must contain at least 32 characters. Do not commit `.env` or put server secrets in the Android app.
 3. From this folder run `docker compose up --build -d`. The API binds only to `127.0.0.1:8000`; PostgreSQL is available only inside the Compose network. The initial schema is applied to a new database volume.
-4. Put an HTTPS reverse proxy in front of the API with a valid certificate. Configure request-size limits (for example 1 MB) and rate limits appropriate to the survey team. Keep the database off the public internet. Back up the database volume before any maintenance.
+4. Put an HTTPS reverse proxy in front of the API with a valid certificate. Allow at least 13 MB requests for evidence photos and configure rate limits appropriate to the survey team. Keep the database off the public internet. Back up both `survey_data` and `survey_photos` before maintenance.
 5. Verify `/health` returns `{"status":"ok"}` through your HTTPS URL.
-6. Open **TreeGrid → Survey map → Connect / sync**. Enter the HTTPS API base URL, such as `https://surveys.your-domain.example`, and a survey token. Do not append `/surveys`.
-7. Use **Load shared points** with a read token, or **Upload and refresh** with a write token.
+6. On each phone, open **Profile & settings**, enter the same HTTPS API base URL, and create or sign in to an account. Do not append an API path.
+7. Accept a located DBH measurement. The app synchronizes on acceptance and whenever it resumes. **Records → Sync** and **Profile & settings → Sync all phones now** trigger it manually.
 
-The Android app keeps the token only in the map screen's ViewModel memory. It does not persist it to preferences, embed it in URLs, or expose it to the map's JavaScript. Re-enter it after the screen session ends. Configure service credentials in your deployment's secret store for a hosted installation.
+Account passwords are sent only over HTTPS and stored by the server as Argon2 hashes. The Android app never stores the password. It encrypts the 30-day bearer token with Android Keystore and does not expose it to the map WebView. Configure service credentials in your deployment's secret store.
 
-This is a single-project service for a trusted survey team. All read-token holders can view that project's points. Write-token holders can insert/update records by UUID. Do not use the same deployment/tokens to isolate unrelated clients: add user authentication and project-level authorization before that expansion. Rotate tokens by changing the server environment and restarting the API. Changing tokens does not remove previously downloaded coordinates from recipients' devices.
+This version provides one shared workspace: every signed-in account can view its trees and photos. Deploy separate instances for unrelated clients until project membership and role-based authorization are added. Legacy survey tokens remain supported for the map API. Rotating the JWT secret signs all users out.
+
+For an existing Docker database volume, apply the updated schema once before starting the new API:
+
+```sh
+docker compose exec -T database psql -U treegrid -d treegrid < schema.sql
+```
 
 ## Data contract
+
+The account sync API provides `POST /auth/signup`, `POST /auth/login`, `GET /account`, multipart `POST /cloud/trees`, `GET /cloud/trees`, and authenticated `GET /cloud/trees/{measurement_id}/photo`. JPEG uploads are limited to 12 MB. The cloud tree payload includes a stable tree ID, DBH, optional height/crown values, location, confidence, owner display name, and photo availability.
+
+The older team-token map contract remains available:
 
 `POST /surveys` accepts a GeoJSON FeatureCollection with at most 100 features per request. Each feature is a WGS84 Point in **longitude, latitude** order. Properties include:
 
@@ -30,7 +40,7 @@ This is a single-project service for a trusted survey team. All read-token holde
 
 The schema uses `geography(Point,4326)` with a GiST spatial index. `ST_MakePoint` receives longitude first. An administrator can use this index for future nearby-tree or survey-boundary queries. Current map loading is paginated over the project's records; it is not yet a viewport query or clustering service.
 
-Deleting a local record does not delete its shared server copy or previously exported images. There is no remote-delete endpoint in this version. Correct coordinates locally and upload again to update a shared dot.
+Deleting a local record does not delete its shared server copy, downloaded photo, or previously exported image. There is no remote-delete endpoint in this version. Correct coordinates locally and sync again to update a shared tree.
 
 ## Local tests
 

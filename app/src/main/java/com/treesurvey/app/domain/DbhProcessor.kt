@@ -446,22 +446,34 @@ class DbhProcessor(private val context: Context) {
             Log.d(TAG, "Adaptive trunk HSV: H=${it.hueDeg.toInt()} S=${String.format(Locale.US, "%.2f", it.saturation)} " +
                 "V=${String.format(Locale.US, "%.2f", it.value)} reliability=${String.format(Locale.US, "%.2f", it.reliability)}")
         }
+        if (expectedLeftLocal != null && expectedRightLocal != null &&
+            (hsvEvidence == null || hsvEvidence.profile.reliability < 0.42f)) {
+            Log.w(TAG, "HSV trunk profile is not reliable enough for measurement")
+            return Triple(-1, -1, 0)
+        }
         val hsvBounds = hsvEvidence?.let {
-            HsvTrunkRefiner.estimateBounds(
+            val proposalWidth = expectedRightLocal!! - expectedLeftLocal!!
+            HsvTrunkRefiner.validateBounds(
                 it.likelihood, roiW, roiH,
                 (bandRows.first - roi.top).coerceAtLeast(0),
                 (bandRows.last - roi.top + 1).coerceAtMost(roiH),
-                ((expectedLeftLocal!! + expectedRightLocal!!) / 2).coerceIn(1, roiW - 2)
+                ((expectedLeftLocal + expectedRightLocal) / 2).coerceIn(1, roiW - 2),
+                (expectedLeftLocal - proposalWidth / 5).coerceAtLeast(1),
+                (expectedRightLocal + proposalWidth / 5).coerceAtMost(roiW - 2)
             )
         }?.takeIf { bounds ->
             val proposalWidth = expectedRightLocal!! - expectedLeftLocal!!
-            (bounds.second - bounds.first) in (proposalWidth * 0.55f).toInt()..(proposalWidth * 1.45f).toInt()
+            (bounds.right - bounds.left) in (proposalWidth * 0.45f).toInt()..(proposalWidth * 1.20f).toInt()
+        }
+        if (expectedLeftLocal != null && expectedRightLocal != null && hsvBounds == null) {
+            Log.w(TAG, "HSV evidence does not confirm both trunk edges")
+            return Triple(-1, -1, 0)
         }
         // Detector geometry anchors the search; HSV can correct it without being
         // allowed to jump to a similarly-coloured background object.
-        val fusedLeftLocal = hsvBounds?.let { ((expectedLeftLocal!! * 0.45f) + (it.first * 0.55f)).toInt() }
+        val fusedLeftLocal = hsvBounds?.left
             ?: expectedLeftLocal
-        val fusedRightLocal = hsvBounds?.let { ((expectedRightLocal!! * 0.45f) + (it.second * 0.55f)).toInt() }
+        val fusedRightLocal = hsvBounds?.right
             ?: expectedRightLocal
 
         val leftEdges  = mutableListOf<Int>()
