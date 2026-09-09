@@ -430,9 +430,43 @@ class DbhProcessor(private val context: Context) {
         val bandRows = (centerY - DBH_BAND_HALF_HEIGHT).coerceAtLeast(roi.top)..
                        (centerY + DBH_BAND_HALF_HEIGHT).coerceAtMost(roi.bottom - 1)
 
+        val expectedLeftLocal = expectedLeftPx?.minus(roi.left)
+        val expectedRightLocal = expectedRightPx?.minus(roi.left)
+        val hsvEvidence = if (expectedLeftLocal != null && expectedRightLocal != null) {
+            HsvTrunkRefiner.buildEvidence(
+                roiPixels, roiW, roiH,
+                expectedLeftLocal.coerceIn(0, roiW - 1),
+                expectedRightLocal.coerceIn(1, roiW),
+                (bandRows.first - roi.top).coerceAtLeast(0),
+                (bandRows.last - roi.top + 1).coerceAtMost(roiH)
+            )
+        } else null
+        hsvEvidence?.profile?.let {
+            Log.d(TAG, "Adaptive trunk HSV: H=${it.hueDeg.toInt()} S=${String.format(Locale.US, "%.2f", it.saturation)} " +
+                "V=${String.format(Locale.US, "%.2f", it.value)} reliability=${String.format(Locale.US, "%.2f", it.reliability)}")
+        }
+        val hsvBounds = hsvEvidence?.let {
+            HsvTrunkRefiner.estimateBounds(
+                it.likelihood, roiW, roiH,
+                (bandRows.first - roi.top).coerceAtLeast(0),
+                (bandRows.last - roi.top + 1).coerceAtMost(roiH),
+                ((expectedLeftLocal!! + expectedRightLocal!!) / 2).coerceIn(1, roiW - 2)
+            )
+        }?.takeIf { bounds ->
+            val proposalWidth = expectedRightLocal!! - expectedLeftLocal!!
+            (bounds.second - bounds.first) in (proposalWidth * 0.55f).toInt()..(proposalWidth * 1.45f).toInt()
+        }
+        // Detector geometry anchors the search; HSV can correct it without being
+        // allowed to jump to a similarly-coloured background object.
+        val fusedLeftLocal = hsvBounds?.let { ((expectedLeftLocal!! * 0.45f) + (it.first * 0.55f)).toInt() }
+            ?: expectedLeftLocal
+        val fusedRightLocal = hsvBounds?.let { ((expectedRightLocal!! * 0.45f) + (it.second * 0.55f)).toInt() }
+            ?: expectedRightLocal
+
         val leftEdges  = mutableListOf<Int>()
         val rightEdges = mutableListOf<Int>()
         val rowWidths  = mutableListOf<Float>()
+        val validRows = mutableListOf<Int>()
         val expectedWidthPx = if (
             expectedLeftPx != null && expectedRightPx != null && expectedRightPx > expectedLeftPx
         ) (expectedRightPx - expectedLeftPx).toFloat() else null
@@ -444,9 +478,10 @@ class DbhProcessor(private val context: Context) {
                 roiW = roiW,
                 roiRow = roiRow,
                 mask = mask,
+                hsvLikelihood = hsvEvidence?.likelihood,
                 roi = roi,
-                expectedLeftLocal = expectedLeftPx?.minus(roi.left),
-                expectedRightLocal = expectedRightPx?.minus(roi.left)
+                expectedLeftLocal = fusedLeftLocal,
+                expectedRightLocal = fusedRightLocal
             )
             val width = (r - l).toFloat()
             val agreesWithProposal = expectedWidthPx == null ||
@@ -455,6 +490,7 @@ class DbhProcessor(private val context: Context) {
                 leftEdges.add(l + roi.left)
                 rightEdges.add(r + roi.left)
                 rowWidths.add(width)
+                validRows.add(roiRow)
             }
         }
 
@@ -491,7 +527,16 @@ class DbhProcessor(private val context: Context) {
         } else {
             proposalAgreement
         }
-        val confidence = ((rowAgreement * 0.65f + maskOrProposalConf * 0.35f) * 100f)
+        val hsvAgreement = hsvEvidence?.let { evidence ->
+            val inside = filtered.map { index ->
+                val row = validRows[index]
+                val left = (leftEdges[index] - roi.left + 2).coerceIn(0, roiW - 1)
+                val right = (rightEdges[index] - roi.left - 2).coerceIn(0, roiW - 1)
+                (evidence.likelihood[row * roiW + left] + evidence.likelihood[row * roiW + right]) / 2f
+            }.average().toFloat() * evidence.profile.reliability
+            inside
+        } ?: 0.5f
+        val confidence = ((rowAgreement * 0.50f + maskOrProposalConf * 0.30f + hsvAgreement * 0.20f) * 100f)
             .toInt().coerceIn(0, 100)
 
         return Triple(medLeft, medRight, confidence)
@@ -560,6 +605,7 @@ class DbhProcessor(private val context: Context) {
         roiW: Int,
         roiRow: Int,
         mask: FloatArray?,
+        hsvLikelihood: FloatArray?,
         roi: Rect,
         expectedLeftLocal: Int?,
         expectedRightLocal: Int?
@@ -588,7 +634,8 @@ class DbhProcessor(private val context: Context) {
         } else minOf(maskR, half)
         for (x in lFrom until lTo) {
             val g = sobelX[rowOffset + x]
-            if (g > maxG) { maxG = g; leftEdge = x }
+            val score = edgeScore(g, hsvLikelihood, rowOffset, x, roiW, insideOnRight = true)
+            if (score > maxG) { maxG = score; leftEdge = x }
         }
 
         // Right edge: strongest Sobel gradient in right half of search range
@@ -601,10 +648,28 @@ class DbhProcessor(private val context: Context) {
         } else maskR.coerceAtMost(roiW - 2)
         for (x in rTo downTo rFrom) {
             val g = sobelX[rowOffset + x]
-            if (g > maxG) { maxG = g; rightEdge = x }
+            val score = edgeScore(g, hsvLikelihood, rowOffset, x, roiW, insideOnRight = false)
+            if (score > maxG) { maxG = score; rightEdge = x }
         }
 
         return Pair(leftEdge, rightEdge)
+    }
+
+    private fun edgeScore(
+        gradient: Float,
+        hsvLikelihood: FloatArray?,
+        rowOffset: Int,
+        x: Int,
+        width: Int,
+        insideOnRight: Boolean
+    ): Float {
+        if (hsvLikelihood == null || gradient < SOBEL_EDGE_THRESHOLD) return gradient
+        val insideX = (x + if (insideOnRight) 2 else -2).coerceIn(0, width - 1)
+        val outsideX = (x + if (insideOnRight) -2 else 2).coerceIn(0, width - 1)
+        val inside = hsvLikelihood[rowOffset + insideX]
+        val outside = hsvLikelihood[rowOffset + outsideX]
+        val transition = (inside - outside).coerceIn(-0.5f, 0.8f)
+        return gradient * (0.72f + 0.28f * inside) + transition * SOBEL_EDGE_THRESHOLD
     }
 
     // Convert mask column indices to ROI-local column range

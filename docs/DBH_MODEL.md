@@ -10,6 +10,8 @@ The selected model path is now a custom, one-class **YOLO11s-seg** model. It is 
 - inference only on the detected trunk ROI after capture;
 - LiteRT `w8a32` deployment at 640x640;
 - YOLO instance segmentation proposes the trunk region;
+- an adaptive HSV profile is calculated from the proposal's inner DBH band;
+- HSV agreement supports the Sobel boundary score and confidence, without assuming all bark is brown;
 - the high-resolution Sobel/IQR stage remains responsible for final left and right measurement edges.
 - calibrated camera intrinsics are scaled to the exact captured resolution;
 - lens-to-nearest-bark distance and the refined angular width drive the cylinder-corrected DBH calculation;

@@ -1,0 +1,40 @@
+package com.treesurvey.app.domain
+
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HsvTrunkRefinerTest {
+    @Test fun adaptiveProfileSeparatesTrunkFromGreenBackground() {
+        val width = 80
+        val height = 30
+        val green = rgb(45, 130, 55)
+        val bark = rgb(118, 82, 55)
+        val pixels = IntArray(width * height) { index ->
+            val x = index % width
+            if (x in 25 until 55) bark else green
+        }
+        val evidence = HsvTrunkRefiner.buildEvidence(pixels, width, height, 25, 55, 5, 25)
+        assertNotNull(evidence)
+        val result = evidence!!
+        assertTrue(result.likelihood[15 * width + 40] > 0.85f)
+        assertTrue(result.likelihood[15 * width + 40] > result.likelihood[15 * width + 10] + 0.35f)
+        assertTrue(result.profile.reliability > 0.8f)
+        val bounds = HsvTrunkRefiner.estimateBounds(result.likelihood, width, height, 5, 25, 40)!!
+        assertTrue(bounds.first in 23..27)
+        assertTrue(bounds.second in 52..56)
+    }
+
+    @Test fun lowSaturationGreyBarkDoesNotDependOnMeaninglessHue() {
+        val profile = HsvTrunkRefiner.Profile(0f, 0.02f, 0.45f, 18f, 0.14f, 0.2f, 1f)
+        val greyBlueHue = floatArrayOf(220f, 0.02f, 0.46f)
+        assertTrue(HsvTrunkRefiner.similarity(greyBlueHue, profile) > 0.85f)
+    }
+
+    @Test fun hueConversionHandlesRedWrapAround() {
+        val nearRed = HsvTrunkRefiner.rgbToHsv(rgb(255, 5, 20))
+        assertTrue(nearRed[0] > 350f || nearRed[0] < 10f)
+    }
+
+    private fun rgb(r: Int, g: Int, b: Int) = (0xff shl 24) or (r shl 16) or (g shl 8) or b
+}
