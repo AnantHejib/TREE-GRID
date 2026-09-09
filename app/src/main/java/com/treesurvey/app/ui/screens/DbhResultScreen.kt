@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.treesurvey.app.domain.model.MeasurementResult
 import com.treesurvey.app.network.ConnectionManager
+import com.treesurvey.app.ui.theme.AppSettings
 import com.treesurvey.app.ui.viewmodels.DbhViewModel
 import java.io.File
 import java.util.Locale
@@ -28,6 +29,8 @@ fun DbhResultScreen(viewModel: DbhViewModel, onAccept: () -> Unit, onRetake: () 
     val dbh = result as? MeasurementResult.Dbh
     val context = LocalContext.current
     val handshake by ConnectionManager.getInstance(context).handshake.collectAsState()
+    val locationRequired = AppSettings.requireLocation
+    val hasLocation = entity?.let { it.latitude != null && it.longitude != null } == true
     BackHandler { if (!busy) { viewModel.retake(); onRetake() } }
     SurveyScaffold("Trunk measurement", "Review capture", onBack = { if (!busy) { viewModel.retake(); onRetake() } }) { padding ->
         Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(20.dp),
@@ -56,9 +59,13 @@ fun DbhResultScreen(viewModel: DbhViewModel, onAccept: () -> Unit, onRetake: () 
                 TreeCoordinateEditor(record, enabled = !busy, onSave = viewModel::setTreeCoordinates)
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (locationRequired && entity != null && !hasLocation) {
+                Text("Add the tree location before accepting this measurement.", color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall)
+            }
             Text(if (saving) "Saving measurement..." else if (entity != null) "Evidence saved on this phone. Accept to include this tree in the survey map."
                 else "Save the measurement before exporting.", style = MaterialTheme.typography.bodySmall)
-            Button(enabled = !busy && dbh != null, modifier = Modifier.fillMaxWidth(), onClick = {
+            Button(enabled = !busy && dbh != null && (!locationRequired || hasLocation), modifier = Modifier.fillMaxWidth(), onClick = {
                 viewModel.accept(handshake?.deviceSerial ?: "PHONE", handshake?.calibration?.calibrationId ?: "PHONE",
                     handshake?.firmwareVersion ?: "PHONE", onSaved = onAccept)
             }) { Text(if (saving) "Saving..." else "Accept measurement") }

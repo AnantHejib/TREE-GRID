@@ -40,3 +40,7 @@ training/yolo11s_seg/reference/
 training/yolo11s_seg/source_full/
 training/yolo11s_seg/runs/
 .pytest_cache/
+
+# TreePod firmware local credentials and PlatformIO output
+firmware/treepod-esp32/include/secrets.h
+firmware/treepod-esp32/.pio/

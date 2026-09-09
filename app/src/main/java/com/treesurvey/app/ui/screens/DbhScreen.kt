@@ -59,8 +59,6 @@ import com.treesurvey.app.ui.viewmodels.DbhViewModel
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 
-private const val SHOW_ADVANCED_DBH_OVERLAY = false
-
 @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
 @Composable
 fun DbhScreen(
@@ -284,7 +282,7 @@ fun DbhScreen(
 
                 // ── STAGE 2: Branch Box (nested inside trunk box) ─────
                 val branchBox = det.branchBox
-                if (branchBox != null && SHOW_ADVANCED_DBH_OVERLAY) {
+                if (branchBox != null && AppSettings.showAdvancedOverlay) {
                     val bColor = Color(YoloTreeDetector.ClassLabel.MAIN_BRANCH.colorHex)
                     val bx = branchBox.rect.left * w
                     val by_ = branchBox.rect.top * h
@@ -310,7 +308,7 @@ fun DbhScreen(
 
                 // ── Live DBH readout (if trunk detected) ───────────────
                 val diam = det.trunkDiameter
-                if (diam != null && treeBox != null && SHOW_ADVANCED_DBH_OVERLAY) {
+                if (diam != null && treeBox != null && AppSettings.showAdvancedOverlay) {
                     val labelX = treeBox.rect.left * w + 8f
                     val labelY = treeBox.rect.top * h - 4f
                     // DBH label tag background
@@ -361,7 +359,7 @@ fun DbhScreen(
                     )
                 }
                 Spacer(Modifier.weight(1f))
-                if (SHOW_ADVANCED_DBH_OVERLAY) DetectionChip(
+                if (AppSettings.showAdvancedOverlay) DetectionChip(
                     label = "FPS",
                     value = "${det.fps.toInt()}",
                     color = SensorGreen

@@ -107,9 +107,9 @@ fun HeightScreen(
                                     viewModel.accept(
                                         handshake?.deviceSerial ?: "DEMO",
                                         handshake?.calibration?.calibrationId ?: "DEMO",
-                                        handshake?.firmwareVersion ?: "0.0.0"
+                                        handshake?.firmwareVersion ?: "0.0.0",
+                                        onSaved = onAccept
                                     )
-                                    onAccept()
                                 },
                                 modifier = Modifier.weight(1f).height(56.dp)
                             ) {

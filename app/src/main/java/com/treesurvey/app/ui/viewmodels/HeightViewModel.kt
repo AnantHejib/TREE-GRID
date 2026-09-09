@@ -5,6 +5,7 @@ import androidx.lifecycle.*
 import com.treesurvey.app.data.db.MeasurementEntity
 import com.treesurvey.app.data.repository.LocalRepository
 import com.treesurvey.app.domain.MeasurementCoordinator
+import com.treesurvey.app.domain.TreeSurveySession
 import com.treesurvey.app.domain.model.MeasurementMode
 import com.treesurvey.app.domain.model.MeasurementResult
 import com.treesurvey.app.network.ConnectionManager
@@ -77,13 +78,13 @@ class HeightViewModel(
         }
     }
 
-    fun accept(deviceSerial: String, calibrationId: String, firmware: String) {
+    fun accept(deviceSerial: String, calibrationId: String, firmware: String, onSaved: () -> Unit = {}) {
         val r = _wizardState.value.result ?: return
         viewModelScope.launch {
             localRepository.saveMeasurement(
                 MeasurementEntity(
                     measurementId = UUID.randomUUID().toString(),
-                    sessionId = "session-1",
+                    sessionId = TreeSurveySession.currentOrNew(),
                     deviceSerial = deviceSerial,
                     mode = MeasurementMode.HEIGHT,
                     timestampMs = System.currentTimeMillis(),
@@ -101,8 +102,9 @@ class HeightViewModel(
                     accepted = true
                 )
             )
+            reset()
+            onSaved()
         }
-        reset()
     }
 
     fun retake() = reset()

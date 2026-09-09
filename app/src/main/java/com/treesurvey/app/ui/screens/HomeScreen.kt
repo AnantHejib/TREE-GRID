@@ -18,11 +18,14 @@ import java.util.*
 fun HomeScreen(viewModel: HomeViewModel, onNavigateDbh: () -> Unit,
     onNavigateHeight: () -> Unit, onNavigateCrown: () -> Unit, onNavigateHistory: () -> Unit,
     onNavigateArTrack: () -> Unit, onNavigateCalibration: () -> Unit,
-    onNavigateMap: () -> Unit, onDisconnect: () -> Unit) {
+    onNavigateMap: () -> Unit, onNavigateProfile: () -> Unit, onNavigateTreeMeasurement: () -> Unit,
+    onDisconnect: () -> Unit) {
     val handshake by viewModel.handshake.collectAsState()
     val records by viewModel.records.collectAsState()
     SurveyScaffold("TreeGrid", "FIELD SURVEY", SurveyTab.SURVEY, onMap = onNavigateMap, onRecords = onNavigateHistory,
-        actions = { IconButton(onClick = onNavigateCalibration) { Icon(Icons.Default.Tune, "Calibration") } }) { padding ->
+        actions = {
+            IconButton(onClick = onNavigateProfile) { Icon(Icons.Default.AccountCircle, "Profile and settings") }
+        }) { padding ->
         Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -41,23 +44,27 @@ fun HomeScreen(viewModel: HomeViewModel, onNavigateDbh: () -> Unit,
                         Icon(Icons.Default.CenterFocusStrong, null, Modifier.size(24.dp))
                         Text("NEW MEASUREMENT", style = MaterialTheme.typography.labelMedium)
                     }
-                    Text("Measure a tree", style = MaterialTheme.typography.headlineMedium)
-                    Text("Capture trunk diameter, keep photo evidence and record its location.",
+                    Text("DBH calculation", style = MaterialTheme.typography.headlineMedium)
+                    Text("Detect the trunk, calculate diameter and establish this tree's geotag.",
                         style = MaterialTheme.typography.bodyMedium)
                     Button(onClick = onNavigateDbh, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.primary)) {
-                        Icon(Icons.Default.CameraAlt, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Measure trunk diameter")
+                        Icon(Icons.Default.CameraAlt, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Start DBH calculation")
                     }
                 }
             }
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                SurveyToolRow("Tree measurement", "Add height and crown width to the same tree", Icons.Default.Forest, onNavigateTreeMeasurement)
+            }
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                SurveyToolRow("Tree map", "View one location dot for every surveyed tree", Icons.Default.Map, onNavigateMap)
+            }
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Survey tools", style = MaterialTheme.typography.titleLarge)
+                Text("More tools", style = MaterialTheme.typography.titleLarge)
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    SurveyToolRow("Tree height", "Range and angle measurement", Icons.Default.Height, onNavigateHeight)
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                    SurveyToolRow("Crown width", "Measure the canopy spread", Icons.Default.OpenWith, onNavigateCrown)
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
                     SurveyToolRow("Live detection", "Inspect trunks and branches", Icons.Default.ViewInAr, onNavigateArTrack)
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                    SurveyToolRow("Calibration", "Review or update measurement calibration", Icons.Default.Tune, onNavigateCalibration)
                 }
             }
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {

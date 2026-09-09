@@ -26,7 +26,11 @@ class SurveyMapViewModel(repository: LocalRepository) : ViewModel() {
         val points = linkedMapOf<String, JSONObject>()
         shared.forEach { points[it.getJSONObject("properties").getString("id")] = it }
         local.filter { it.accepted && it.mode == MeasurementMode.DBH && it.latitude != null && it.longitude != null }
-            .forEach { points[it.measurementId] = SurveyApiClient.point(it) }
+            .groupBy { it.sessionId }
+            .forEach { (treeId, dbhRecords) ->
+                val dbh = dbhRecords.maxBy { it.timestampMs }
+                points[treeId] = SurveyApiClient.point(dbh, local.filter { it.sessionId == treeId })
+            }
         JSONObject().put("type", "FeatureCollection").put("features", JSONArray(points.values.toList())).toString()
     }.stateIn(viewModelScope, SharingStarted.Eagerly, "{\"type\":\"FeatureCollection\",\"features\":[]}")
 

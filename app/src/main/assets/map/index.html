@@ -18,10 +18,12 @@ window.setSurveys=function(collection){
   const p=feature.properties||{}, c=feature.geometry&&feature.geometry.coordinates;
   if(!c||!Number.isFinite(c[0])||!Number.isFinite(c[1])||Math.abs(c[0])>180||Math.abs(c[1])>90)continue;
   const popup=document.createElement('div');
-  const values=['DBH '+Number(p.dbh_cm).toFixed(1)+' cm',new Date(p.timestamp_ms).toLocaleString(),
+  const values=['Tree '+String(p.tree_id||p.id).slice(0,8).toUpperCase(),'DBH '+Number(p.dbh_cm).toFixed(1)+' cm',
+   Number.isFinite(p.height_m)?'Height '+Number(p.height_m).toFixed(1)+' m':null,
+   Number.isFinite(p.crown_width_m)?'Crown width '+Number(p.crown_width_m).toFixed(1)+' m':null,new Date(p.timestamp_ms).toLocaleString(),
    c[1].toFixed(6)+', '+c[0].toFixed(6),p.location_source==='manual'?'Manually entered tree position':'Phone position estimate; accuracy +/- '+p.accuracy_m+' m',
-   p.origin==='server'?'Shared survey':'Saved on this phone','Survey '+p.id];
-  for(const value of values){const line=document.createElement('div');line.textContent=value;popup.appendChild(line);}
+   p.origin==='server'?'Shared survey':'Saved on this phone'];
+  for(const value of values.filter(Boolean)){const line=document.createElement('div');line.textContent=value;popup.appendChild(line);}
   const marker=L.circleMarker([c[1],c[0]],{radius:8,weight:2,color:'#fff',fillColor:p.origin==='server'?'#315f9b':'#26734b',fillOpacity:0.95}).bindPopup(popup).addTo(markers);
   if(Number.isFinite(p.accuracy_m)&&p.accuracy_m>0)L.circle([c[1],c[0]],{radius:p.accuracy_m,weight:1,color:'#26734b',fillOpacity:0.05,interactive:false}).addTo(markers);
  }

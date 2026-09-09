@@ -21,6 +21,7 @@ import com.treesurvey.app.data.repository.EvidenceExporter
 import com.treesurvey.app.domain.SurveyLocation
 import com.treesurvey.app.domain.SurveyLocationProvider
 import com.treesurvey.app.ui.viewmodels.DbhViewModel
+import com.treesurvey.app.ui.theme.AppSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -54,7 +55,7 @@ fun CaptureLocationStatus(viewModel: DbhViewModel) {
     val fresh = fix?.takeIf { SurveyLocation.isFresh(now - it.elapsedRealtimeNanos, it.accuracyM ?: Float.MAX_VALUE) }
     TextButton(onClick = { launcher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) }) {
         Text(when {
-            !permission -> "Enable geotagging (optional)"
+            !permission -> if (AppSettings.requireLocation) "Enable geotagging (required)" else "Enable geotagging"
             fresh != null -> "Phone GPS: +/- %.0f m".format(Locale.US, fresh.accuracyM)
             else -> "Waiting for GPS - check phone location is on"
         }, style = MaterialTheme.typography.bodySmall)

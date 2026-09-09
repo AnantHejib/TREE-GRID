@@ -12,8 +12,10 @@ class SurveyNavigationTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
     @Test fun surveyMapAndRecordsRemainReachable() {
+        compose.waitUntil(15000) { compose.onAllNodesWithText("Continue with phone").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Continue with phone").performClick()
         compose.waitUntil(15000) { compose.onAllNodesWithText("Your field workspace").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("Measure trunk diameter").assertIsDisplayed()
+        compose.onNodeWithText("Start DBH calculation").assertIsDisplayed()
         screenshot("survey")
         compose.onNodeWithText("Map", useUnmergedTree = true).performClick()
         compose.onNodeWithText("Fit trees").assertIsDisplayed()
@@ -39,7 +41,7 @@ class SurveyNavigationTest {
         compose.onNodeWithText("Saved on this phone").assertIsDisplayed()
         screenshot("records")
         compose.onNodeWithText("Survey", useUnmergedTree = true).performClick()
-        compose.onNodeWithText("Measure trunk diameter").assertIsDisplayed()
+        compose.onNodeWithText("Start DBH calculation").assertIsDisplayed()
     }
 
     private fun screenshot(name: String) {

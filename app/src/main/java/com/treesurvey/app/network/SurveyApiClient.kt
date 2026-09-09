@@ -16,11 +16,16 @@ object SurveyApiClient {
     private val client = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
 
-    fun point(m: MeasurementEntity): JSONObject = JSONObject().apply {
+    fun point(m: MeasurementEntity, related: List<MeasurementEntity> = emptyList()): JSONObject = JSONObject().apply {
+        val height = related.firstOrNull { it.mode.name == "HEIGHT" && it.accepted }
+        val crown = related.firstOrNull { it.mode.name == "CROWN" && it.accepted }
         put("type", "Feature")
         put("geometry", JSONObject().put("type", "Point").put("coordinates", JSONArray().put(m.longitude).put(m.latitude)))
         put("properties", JSONObject().put("id", m.measurementId).put("timestamp_ms", m.timestampMs)
+            .put("tree_id", m.sessionId)
             .put("dbh_cm", m.derivedValueCm).put("confidence_percent", m.confidencePercent)
+            .put("height_m", height?.derivedValueCm?.div(100f) ?: JSONObject.NULL)
+            .put("crown_width_m", crown?.derivedValueCm?.div(100f) ?: JSONObject.NULL)
             .put("quality_flags", m.qualityFlags).put("accuracy_m", m.locationAccuracyM ?: JSONObject.NULL)
             .put("location_timestamp_ms", m.locationTimestampMs ?: JSONObject.NULL)
             .put("location_source", m.locationSource ?: "manual").put("origin", "local"))

@@ -12,7 +12,11 @@
 
 The app now uses a plain field-survey interface and supports annotated **Save to Photos**, per-tree **PDF reports**, optional foreground GPS geotags, manually corrected tree coordinates, and a map of accepted DBH survey points. Existing records are preserved by the Room v1-to-v2 migration.
 
+The startup screen lets a surveyor connect an ESP32 TreePod or continue with the phone. The main workflow creates a tree with DBH and location first, then attaches height and crown measurements to that same tree ID. The map renders one dot per tree and includes the linked measurements in its popup. Profile and settings are available from the account icon; dark appearance, location requirement, automatic calibration, and advanced CV diagnostics are stored locally. The sign-in/sign-up form is a UI integration point and requires a real authentication API before accounts can be used.
+
 Read the [field workflow and device checks](docs/SURVEY_WORKFLOW.md) and [PostGIS server setup](server/README.md). The map works with local points; shared cross-device surveys require deployment of the supplied authenticated API and PostGIS database. Phone GPS is explicitly labelled as a surveyor-position estimate.
+
+The matching ESP32 PlatformIO environment is in [`firmware/treepod-esp32`](firmware/treepod-esp32/README.md). Its network protocol is ready; sensor and camera drivers must be filled in after the exact TreePod board modules and pins are selected.
 
 ## What it does
 

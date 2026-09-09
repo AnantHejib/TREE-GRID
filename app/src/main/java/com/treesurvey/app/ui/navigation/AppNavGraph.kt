@@ -2,6 +2,8 @@ package com.treesurvey.app.ui.navigation
 
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -29,7 +31,8 @@ fun AppNavGraph(navController: NavHostController) {
 
         composable(Screen.Startup.route) {
             StartupSplashScreen(
-                onEnterApp = {
+                onConnectPod = { navController.navigate(Screen.Connect.route) },
+                onContinueWithPhone = {
                     navController.navigate(Screen.Home.route) {
                         popUpTo(Screen.Startup.route) { inclusive = true }
                     }
@@ -71,11 +74,19 @@ fun AppNavGraph(navController: NavHostController) {
             )
             HomeScreen(
                 viewModel = vm,
-                onNavigateDbh = { navController.navigate(Screen.Dbh.route) },
+                onNavigateDbh = {
+                    com.treesurvey.app.domain.TreeSurveySession.startNewTree()
+                    navController.navigate(Screen.Dbh.route)
+                },
                 onNavigateHeight = { navController.navigate(Screen.Height.route) },
                 onNavigateCrown = { navController.navigate(Screen.Crown.route) },
                 onNavigateHistory = { openTab(Screen.History.route) },
                 onNavigateMap = { openTab(Screen.SurveyMap.route) },
+                onNavigateProfile = { navController.navigate(Screen.ProfileSettings.route) },
+                onNavigateTreeMeasurement = {
+                    com.treesurvey.app.domain.TreeSurveySession.useLatestTree(vm.records.value)
+                    navController.navigate(Screen.TreeMeasurement.route)
+                },
                 onNavigateArTrack = { navController.navigate(Screen.ArTreeTrack.route) },
                 onNavigateCalibration = { navController.navigate(Screen.Calibration.route) },
                 onDisconnect = {
@@ -124,9 +135,7 @@ fun AppNavGraph(navController: NavHostController) {
             DbhResultScreen(
                 viewModel = vm,
                 onAccept = {
-                    navController.navigate(Screen.Home.route) {
-                        popUpTo(Screen.Home.route) { inclusive = false }
-                    }
+                    navController.navigate(Screen.TreeMeasurement.route) { popUpTo(Screen.Home.route) { inclusive = false } }
                 },
                 onRetake = { navController.popBackStack() }
             )
@@ -139,8 +148,8 @@ fun AppNavGraph(navController: NavHostController) {
             HeightScreen(
                 viewModel = vm,
                 onAccept = {
-                    navController.navigate(Screen.Home.route) {
-                        popUpTo(Screen.Home.route) { inclusive = false }
+                    navController.navigate(Screen.TreeMeasurement.route) {
+                        popUpTo(Screen.TreeMeasurement.route) { inclusive = true }
                     }
                 },
                 onBack = { navController.popBackStack() }
@@ -154,8 +163,8 @@ fun AppNavGraph(navController: NavHostController) {
             CrownScreen(
                 viewModel = vm,
                 onAccept = {
-                    navController.navigate(Screen.Home.route) {
-                        popUpTo(Screen.Home.route) { inclusive = false }
+                    navController.navigate(Screen.TreeMeasurement.route) {
+                        popUpTo(Screen.TreeMeasurement.route) { inclusive = true }
                     }
                 },
                 onBack = { navController.popBackStack() }
@@ -176,6 +185,21 @@ fun AppNavGraph(navController: NavHostController) {
                 onBack = { openTab(Screen.Home.route) },
                 onMap = { openTab(Screen.SurveyMap.route) }
             )
+        }
+
+        composable(Screen.TreeMeasurement.route) {
+            val vm: HomeViewModel = viewModel(factory = HomeViewModel.factory(context))
+            val records by vm.records.collectAsState()
+            val treeId = com.treesurvey.app.domain.TreeSurveySession.currentOrNew()
+            TreeMeasurementScreen(records, treeId,
+                onHeight = { navController.navigate(Screen.Height.route) },
+                onCrown = { navController.navigate(Screen.Crown.route) },
+                onBack = { navController.popBackStack() })
+        }
+
+        composable(Screen.ProfileSettings.route) {
+            ProfileSettingsScreen(onBack = { navController.popBackStack() },
+                onManualCalibration = { navController.navigate(Screen.Calibration.route) })
         }
     }
 }

@@ -8,6 +8,7 @@ import androidx.lifecycle.*
 import com.treesurvey.app.data.db.MeasurementEntity
 import com.treesurvey.app.data.repository.LocalRepository
 import com.treesurvey.app.domain.MeasurementCoordinator
+import com.treesurvey.app.domain.TreeSurveySession
 import com.treesurvey.app.domain.model.MeasurementMode
 import com.treesurvey.app.domain.model.MeasurementResult
 import com.treesurvey.app.network.ConnectionManager
@@ -171,7 +172,7 @@ class DbhViewModel(
             val previous = localRepository.findById(id)
             val entity = MeasurementEntity(
                     measurementId = id,
-                    sessionId = "session-phone-cv",
+                    sessionId = TreeSurveySession.currentOrNew(),
                     deviceSerial = previous?.deviceSerial ?: deviceSerial,
                     mode = MeasurementMode.DBH,
                     timestampMs = previous?.timestampMs ?: capturedAtMs.takeIf { it > 0 } ?: System.currentTimeMillis(),

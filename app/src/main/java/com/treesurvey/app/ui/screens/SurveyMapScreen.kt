@@ -14,6 +14,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.treesurvey.app.ui.viewmodels.SurveyMapViewModel
+import com.treesurvey.app.domain.model.MeasurementMode
 import org.json.JSONObject
 
 @Composable
@@ -73,8 +74,8 @@ fun SurveyMapScreen(viewModel: SurveyMapViewModel, onBack: () -> Unit, onRecords
                 }
             }, update = { view -> if (ready) view.evaluateJavascript("window.setSurveys(JSON.parse(${JSONObject.quote(points)}));", null) })
             Text(message, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
-            val missing = records.count { it.accepted && (it.latitude == null || it.longitude == null) }
-            if (missing > 0) Text("$missing accepted measurements have no location and are not plotted.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp))
+            val missing = records.count { it.accepted && it.mode == MeasurementMode.DBH && (it.latitude == null || it.longitude == null) }
+            if (missing > 0) Text("$missing accepted trees have no location and are not plotted.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp))
             Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { mapView?.evaluateJavascript("window.fitSurveys();", null) }) { Text("Fit trees") }
                 Button(enabled = !busy, onClick = { setup = true }) { Text(if (busy) "Connecting..." else "Connect / sync") }

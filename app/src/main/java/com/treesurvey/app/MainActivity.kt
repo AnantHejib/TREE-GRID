@@ -7,11 +7,13 @@ import androidx.activity.enableEdgeToEdge
 import androidx.navigation.compose.rememberNavController
 import com.treesurvey.app.ui.navigation.AppNavGraph
 import com.treesurvey.app.ui.theme.ThemeState
+import com.treesurvey.app.ui.theme.AppSettings
 import com.treesurvey.app.ui.theme.TreeSurveyTheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppSettings.initialize(applicationContext)
         enableEdgeToEdge()
         setContent {
             TreeSurveyTheme(darkTheme = ThemeState.isDarkMode) {

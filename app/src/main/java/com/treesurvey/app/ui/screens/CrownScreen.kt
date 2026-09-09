@@ -134,8 +134,8 @@ fun CrownScreen(
                             }
                             Button(
                                 onClick = {
-                                    viewModel.accept(handshake?.deviceSerial ?: "DEMO", handshake?.calibration?.calibrationId ?: "DEMO", handshake?.firmwareVersion ?: "0.0.0")
-                                    onAccept()
+                                    viewModel.accept(handshake?.deviceSerial ?: "DEMO", handshake?.calibration?.calibrationId ?: "DEMO",
+                                        handshake?.firmwareVersion ?: "0.0.0", onSaved = onAccept)
                                 },
                                 modifier = Modifier.weight(1f).height(56.dp)
                             ) {
