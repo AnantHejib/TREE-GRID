@@ -107,9 +107,9 @@ fun DbhScreen(
 
     // ── Live YOLO Detection Results ─────────────────────────────────────
     val liveDetection by YoloTreeDetector.frameResult.collectAsState()
-    val trunkAlignment = TrunkAlignment.fromNormalizedCenter(
-        liveDetection?.treeBox?.rect?.centerX()
-    )
+    val trunkAlignment = if ((liveDetection?.treeBox?.confidence ?: 0f) >= 0.50f) {
+        TrunkAlignment.fromNormalizedCenter(liveDetection?.treeBox?.rect?.centerX())
+    } else TrunkAlignment.NO_TRUNK
     var centeredFrameCount by remember { mutableIntStateOf(0) }
     LaunchedEffect(liveDetection) {
         centeredFrameCount = if (trunkAlignment == TrunkAlignment.CENTERED) {

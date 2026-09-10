@@ -45,5 +45,26 @@ class HsvTrunkRefinerTest {
         assertTrue(bounds == null)
     }
 
+    @Test fun texturedBarkStillProducesValidatedExteriorEdges() {
+        val width = 100
+        val height = 40
+        val background = rgb(80, 125, 70)
+        val pixels = IntArray(width * height) { index ->
+            val x = index % width
+            val y = index / width
+            when {
+                x !in 30 until 70 -> background
+                (x + y) % 5 == 0 -> rgb(70, 52, 40)
+                else -> rgb(145, 112, 82)
+            }
+        }
+        val evidence = HsvTrunkRefiner.buildEvidence(pixels, width, height, 30, 70, 8, 34)
+        assertNotNull(evidence)
+        val bounds = HsvTrunkRefiner.validateBounds(evidence!!.likelihood, width, height, 8, 34, 50, 15, 85, 0.05f)
+        assertNotNull(bounds)
+        assertTrue(bounds!!.left in 27..33)
+        assertTrue(bounds.right in 67..72)
+    }
+
     private fun rgb(r: Int, g: Int, b: Int) = (0xff shl 24) or (r shl 16) or (g shl 8) or b
 }

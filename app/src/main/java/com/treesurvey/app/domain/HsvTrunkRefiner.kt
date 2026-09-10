@@ -144,7 +144,8 @@ object HsvTrunkRefiner {
         rowTo: Int,
         centreX: Int,
         searchLeft: Int,
-        searchRight: Int
+        searchRight: Int,
+        minimumContrast: Float = 0.10f
     ): ValidatedBounds? {
         val bounds = estimateBounds(likelihood, width, height, rowFrom, rowTo, centreX, searchLeft, searchRight)
             ?: return null
@@ -164,7 +165,7 @@ object HsvTrunkRefiner {
         }
         if (samples == 0) return null
         val contrast = inside / samples - outside / samples
-        return if (contrast >= 0.10f) ValidatedBounds(bounds.first, bounds.second, contrast) else null
+        return if (contrast >= minimumContrast) ValidatedBounds(bounds.first, bounds.second, contrast) else null
     }
 
     fun rgbToHsv(argb: Int): FloatArray {

@@ -88,6 +88,8 @@ object YoloTreeDetector {
 
     private var lastFrameTimeNs = System.nanoTime()
     private var smoothedFps = 30f
+    private var trackedTrunk: DetectionBox? = null
+    private var missedTrunkFrames = 0
 
     // ── Public API ─────────────────────────────────────────────────────────────
 
@@ -119,9 +121,11 @@ object YoloTreeDetector {
         val luma = buildLumaGrid(colourGrid)
 
         // ── STAGE 1: Tree / Trunk Detection ───────────────────────────────────
-        val treeBox = detectTrunk(luma, gridW, gridH, w, h, step)?.let {
+        val refinedProposal = detectTrunk(luma, gridW, gridH, w, h, step)?.let {
             refineLiveTrunkWithHsv(it, colourGrid, gridW, gridH, w)
         }
+        val rawTreeBox = refinedProposal ?: detectCenteredTrunkWithHsv(colourGrid, gridW, gridH, w, h)
+        val treeBox = stabilizeTrunk(rawTreeBox, w)
 
         // ── STAGE 2: Branch Detection (nested inside tree box) ─────────────────
         val branchBox = if (treeBox != null) detectBranch(luma, gridW, gridH, w, h, step, treeBox) else null
@@ -415,7 +419,7 @@ object YoloTreeDetector {
         override fun analyze(image: ImageProxy) {
             try {
                 val bmp = image.toBitmap()
-                if (bmp != null) detect(bmp, distanceM, focalPx)
+                detect(bmp, distanceM, focalPx)
             } catch (e: Exception) {
                 Log.w(TAG, "Live analysis error: ${e.message}")
             } finally {
@@ -466,7 +470,7 @@ object YoloTreeDetector {
         val evidence = HsvTrunkRefiner.buildEvidence(
             pixels, gridW, gridH, proposalLeft, proposalRight, top, bottom
         ) ?: return null
-        if (evidence.profile.reliability < 0.42f) return null
+        if (evidence.profile.reliability < 0.24f) return null
 
         val proposalWidth = proposalRight - proposalLeft
         val centre = (proposalLeft + proposalRight) / 2
@@ -483,11 +487,11 @@ object YoloTreeDetector {
                 (bound.right - bound.left) in (proposalWidth * 0.42f).toInt()..(proposalWidth * 1.20f).toInt()
             }?.let { row to it }
         }
-        if (validated.size < 6) return null
+        if (validated.size < 5) return null
         val widths = validated.map { it.second.right - it.second.left }
         val medianWidth = widths.sorted()[widths.size / 2]
         val widthDeviation = widths.map { abs(it - medianWidth) }.sorted()[widths.size / 2]
-        if (widthDeviation > medianWidth * 0.22f) return null
+        if (widthDeviation > medianWidth * 0.34f) return null
 
         val leftPoints = validated.map { (row, bound) -> PointF(bound.left.toFloat() / gridW, row.toFloat() / gridH) }
         val rightPoints = validated.asReversed().map { (row, bound) -> PointF(bound.right.toFloat() / gridW, row.toFloat() / gridH) }
@@ -505,6 +509,95 @@ object YoloTreeDetector {
             confidence = (proposal.confidence * 0.45f + evidence.profile.reliability * 0.25f + hsvConfidence * 0.30f)
                 .coerceIn(0f, 0.97f)
         )
+    }
+
+    /** Finds a trunk around the aiming line when luminance edges lose against
+     * high-contrast bark texture. HSV is learned from a small central stem
+     * sample, then both exterior colour transitions are validated across rows. */
+    private fun detectCenteredTrunkWithHsv(
+        pixels: IntArray,
+        gridW: Int,
+        gridH: Int,
+        frameW: Float,
+        frameH: Float
+    ): DetectionBox? {
+        val profileTop = (gridH * 0.42f).toInt()
+        val profileBottom = (gridH * 0.76f).toInt()
+        val seedHalfWidth = (gridW * 0.055f).toInt().coerceAtLeast(3)
+        val candidates = listOf(0.50f, 0.42f, 0.58f).mapNotNull { centreFraction ->
+            val centre = (gridW * centreFraction).toInt().coerceIn(seedHalfWidth + 1, gridW - seedHalfWidth - 2)
+            val evidence = HsvTrunkRefiner.buildEvidence(
+                pixels, gridW, gridH, centre - seedHalfWidth, centre + seedHalfWidth,
+                profileTop, profileBottom
+            ) ?: return@mapNotNull null
+            if (evidence.profile.reliability < 0.20f) return@mapNotNull null
+            val rows = (0..10).map { profileTop + ((profileBottom - profileTop - 1) * it / 10) }
+            val validated = rows.mapNotNull { row ->
+                HsvTrunkRefiner.validateBounds(
+                    evidence.likelihood, gridW, gridH,
+                    (row - 2).coerceAtLeast(profileTop), (row + 3).coerceAtMost(profileBottom),
+                    centre, (gridW * 0.06f).toInt(), (gridW * 0.94f).toInt(), minimumContrast = 0.055f
+                )?.takeIf { bound -> (bound.right - bound.left) in (gridW * 0.10f).toInt()..(gridW * 0.62f).toInt() }
+                    ?.let { row to it }
+            }
+            if (validated.size < 6) return@mapNotNull null
+            val widths = validated.map { it.second.right - it.second.left }
+            val medianWidth = widths.sorted()[widths.size / 2]
+            val deviation = widths.map { abs(it - medianWidth) }.sorted()[widths.size / 2]
+            if (deviation > medianWidth * 0.36f) return@mapNotNull null
+            val medianLeft = validated.map { it.second.left }.sorted()[validated.size / 2]
+            val medianRight = validated.map { it.second.right }.sorted()[validated.size / 2]
+            val centreOffset = abs((medianLeft + medianRight) / 2f / gridW - 0.5f)
+            val contrast = validated.map { it.second.contrast }.average().toFloat()
+            val score = evidence.profile.reliability * 0.35f + (contrast * 3f).coerceAtMost(1f) * 0.45f +
+                (1f - centreOffset * 2f).coerceIn(0f, 1f) * 0.20f
+            Triple(validated, score, evidence.profile.reliability)
+        }
+        val best = candidates.maxByOrNull { it.second } ?: return null
+        val validated = best.first
+        val left = validated.map { it.second.left }.sorted()[validated.size / 2].toFloat() / gridW
+        val right = validated.map { it.second.right }.sorted()[validated.size / 2].toFloat() / gridW
+        val leftContour = validated.map { (row, bound) -> PointF(bound.left.toFloat() / gridW, row.toFloat() / gridH) }
+        val rightContour = validated.asReversed().map { (row, bound) -> PointF(bound.right.toFloat() / gridW, row.toFloat() / gridH) }
+        val box = buildTrunkBox(left, right, profileTop.toFloat() / gridH, profileBottom.toFloat() / gridH,
+            frameW, frameH, (0.48f + best.second * 0.42f).coerceAtMost(0.90f), "TRUNK-HSV")
+        return box.copy(contourPolyline = leftContour + rightContour)
+    }
+
+    /** Smooths real detections and bridges at most two dropped frames. Longer
+     * loss clears the track so stale trunks can never enable capture. */
+    private fun stabilizeTrunk(current: DetectionBox?, frameW: Float): DetectionBox? {
+        if (current == null) {
+            missedTrunkFrames++
+            val previous = trackedTrunk
+            if (previous != null && missedTrunkFrames <= 2) {
+                return previous.copy(confidence = (previous.confidence * 0.65f).coerceIn(0.35f, 0.49f))
+            }
+            trackedTrunk = null
+            return null
+        }
+        missedTrunkFrames = 0
+        val previous = trackedTrunk
+        if (previous == null || abs(previous.rect.centerX() - current.rect.centerX()) > 0.20f ||
+            current.rect.width() !in previous.rect.width() * 0.55f..previous.rect.width() * 1.8f) {
+            trackedTrunk = current
+            return current
+        }
+        val alpha = 0.42f
+        val left = previous.rect.left * (1f - alpha) + current.rect.left * alpha
+        val right = previous.rect.right * (1f - alpha) + current.rect.right * alpha
+        val top = previous.rect.top * (1f - alpha) + current.rect.top * alpha
+        val bottom = previous.rect.bottom * (1f - alpha) + current.rect.bottom * alpha
+        val centreX = (left + right) / 2f
+        val smoothed = current.copy(
+            rect = RectF(left, top, right, bottom),
+            widthFraction = right - left,
+            widthPx = (right - left) * frameW,
+            confidence = previous.confidence * (1f - alpha) + current.confidence * alpha,
+            keypoints = current.keypoints.map { PointF(centreX, it.y) }
+        )
+        trackedTrunk = smoothed
+        return smoothed
     }
 
     private fun smoothArray(arr: FloatArray, radius: Int): FloatArray {
