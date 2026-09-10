@@ -3,7 +3,9 @@ package com.treesurvey.app.ui.screens
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -13,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -31,17 +34,27 @@ import java.util.Locale
 fun CaptureLocationStatus(viewModel: DbhViewModel) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var permission by remember { mutableStateOf(false) }
+    val locationManager = remember { context.getSystemService(LocationManager::class.java) }
+    fun hasPermission() = ContextCompat.checkSelfPermission(
+        context, Manifest.permission.ACCESS_COARSE_LOCATION
+    ) == PackageManager.PERMISSION_GRANTED
+    fun locationIsOn() = LocationManagerCompat.isLocationEnabled(locationManager)
+    var permission by remember { mutableStateOf(hasPermission()) }
+    var locationEnabled by remember { mutableStateOf(locationIsOn()) }
     var fix by remember { mutableStateOf<SurveyLocation?>(null) }
     var now by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtimeNanos()) }
-    fun hasPermission() = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         permission = hasPermission()
+        locationEnabled = locationIsOn()
     }
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             permission = hasPermission()
-            while (true) { now = android.os.SystemClock.elapsedRealtimeNanos(); delay(2000) }
+            while (true) {
+                now = android.os.SystemClock.elapsedRealtimeNanos()
+                locationEnabled = locationIsOn()
+                delay(2000)
+            }
         }
     }
     LaunchedEffect(permission, lifecycle) {
@@ -53,9 +66,18 @@ fun CaptureLocationStatus(viewModel: DbhViewModel) {
     }
     DisposableEffect(Unit) { onDispose { viewModel.updateLiveLocation(null) } }
     val fresh = fix?.takeIf { SurveyLocation.isFresh(now - it.elapsedRealtimeNanos, it.accuracyM ?: Float.MAX_VALUE) }
-    TextButton(onClick = { launcher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) }) {
+    TextButton(onClick = {
+        when {
+            !permission -> launcher.launch(arrayOf(
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            ))
+            !locationEnabled -> context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+        }
+    }) {
         Text(when {
             !permission -> if (AppSettings.requireLocation) "Enable geotagging (required)" else "Enable geotagging"
+            !locationEnabled -> "Turn on phone location"
             fresh != null -> "Phone GPS: +/- %.0f m".format(Locale.US, fresh.accuracyM)
             else -> "Waiting for GPS - check phone location is on"
         }, style = MaterialTheme.typography.bodySmall)
