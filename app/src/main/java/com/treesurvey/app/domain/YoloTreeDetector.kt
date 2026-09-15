@@ -103,7 +103,9 @@ object YoloTreeDetector {
     fun detect(
         bmp: Bitmap,
         distanceM: Float = 3.5f,
-        focalPx: Float = 0f
+        focalPx: Float = 0f,
+        useTemporalTracking: Boolean = true,
+        publishResult: Boolean = true
     ): YoloFrameResult {
         val startMs = System.currentTimeMillis()
         val w = bmp.width.toFloat()
@@ -125,7 +127,10 @@ object YoloTreeDetector {
             refineLiveTrunkWithHsv(it, colourGrid, gridW, gridH, w)
         }
         val rawTreeBox = refinedProposal ?: detectCenteredTrunkWithHsv(colourGrid, gridW, gridH, w, h)
-        val treeBox = stabilizeTrunk(rawTreeBox, w)
+        // A still capture must be evaluated independently. Reusing the live
+        // track here can blend a previous preview box into a differently
+        // cropped ImageCapture frame or briefly resurrect a lost trunk.
+        val treeBox = if (useTemporalTracking) stabilizeTrunk(rawTreeBox, w) else rawTreeBox
 
         // ── STAGE 2: Branch Detection (nested inside tree box) ─────────────────
         val branchBox = if (treeBox != null) detectBranch(luma, gridW, gridH, w, h, step, treeBox) else null
@@ -157,7 +162,7 @@ object YoloTreeDetector {
             fps = smoothedFps
         )
 
-        _frameResult.value = result
+        if (publishResult) _frameResult.value = result
         Log.d(TAG, "YOLO Frame: trunk=${treeBox?.confidence?.let { "%.2f".format(it) }} " +
                 "branch=${branchBox?.confidence?.let { "%.2f".format(it) }} " +
                 "D_trunk=${trunkDiameter?.diameterCylinderCm?.let { "%.1f cm".format(it) }} " +

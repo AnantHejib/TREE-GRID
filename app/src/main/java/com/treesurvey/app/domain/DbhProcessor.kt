@@ -446,12 +446,11 @@ class DbhProcessor(private val context: Context) {
             Log.d(TAG, "Adaptive trunk HSV: H=${it.hueDeg.toInt()} S=${String.format(Locale.US, "%.2f", it.saturation)} " +
                 "V=${String.format(Locale.US, "%.2f", it.value)} reliability=${String.format(Locale.US, "%.2f", it.reliability)}")
         }
-        if (expectedLeftLocal != null && expectedRightLocal != null &&
-            (hsvEvidence == null || hsvEvidence.profile.reliability < 0.42f)) {
-            Log.w(TAG, "HSV trunk profile is not reliable enough for measurement")
-            return Triple(-1, -1, 0)
+        val usableHsvEvidence = hsvEvidence?.takeIf { it.profile.reliability >= 0.20f }
+        if (hsvEvidence != null && usableHsvEvidence == null) {
+            Log.w(TAG, "HSV profile is weak; continuing with captured trunk geometry and Sobel edges")
         }
-        val hsvBounds = hsvEvidence?.let {
+        val hsvBounds = usableHsvEvidence?.let {
             val proposalWidth = expectedRightLocal!! - expectedLeftLocal!!
             HsvTrunkRefiner.validateBounds(
                 it.likelihood, roiW, roiH,
@@ -459,15 +458,15 @@ class DbhProcessor(private val context: Context) {
                 (bandRows.last - roi.top + 1).coerceAtMost(roiH),
                 ((expectedLeftLocal + expectedRightLocal) / 2).coerceIn(1, roiW - 2),
                 (expectedLeftLocal - proposalWidth / 5).coerceAtLeast(1),
-                (expectedRightLocal + proposalWidth / 5).coerceAtMost(roiW - 2)
+                (expectedRightLocal + proposalWidth / 4).coerceAtMost(roiW - 2),
+                minimumContrast = 0.045f
             )
         }?.takeIf { bounds ->
             val proposalWidth = expectedRightLocal!! - expectedLeftLocal!!
             (bounds.right - bounds.left) in (proposalWidth * 0.45f).toInt()..(proposalWidth * 1.20f).toInt()
         }
         if (expectedLeftLocal != null && expectedRightLocal != null && hsvBounds == null) {
-            Log.w(TAG, "HSV evidence does not confirm both trunk edges")
-            return Triple(-1, -1, 0)
+            Log.w(TAG, "HSV did not refine both edges; using the independently confirmed capture proposal")
         }
         // Detector geometry anchors the search; HSV can correct it without being
         // allowed to jump to a similarly-coloured background object.
@@ -491,7 +490,7 @@ class DbhProcessor(private val context: Context) {
                 roiW = roiW,
                 roiRow = roiRow,
                 mask = mask,
-                hsvLikelihood = hsvEvidence?.likelihood,
+                hsvLikelihood = usableHsvEvidence?.likelihood,
                 roi = roi,
                 expectedLeftLocal = fusedLeftLocal,
                 expectedRightLocal = fusedRightLocal
@@ -507,7 +506,15 @@ class DbhProcessor(private val context: Context) {
             }
         }
 
-        if (rowWidths.size < MIN_VALID_ROWS) return Triple(-1, -1, 0)
+        if (rowWidths.size < MIN_VALID_ROWS) {
+            // A validated colour span is safer than selecting strong internal
+            // bark texture. Mark it low confidence so the result carries the
+            // existing low-confidence/model-fallback quality flags.
+            if (hsvBounds != null) {
+                return Triple(hsvBounds.left + roi.left, hsvBounds.right + roi.left, 45)
+            }
+            return Triple(-1, -1, 0)
+        }
 
         // IQR outlier rejection — discard rows where width is outside Q1-1.5IQR … Q3+1.5IQR
         val sorted = rowWidths.sorted()
@@ -519,7 +526,12 @@ class DbhProcessor(private val context: Context) {
 
         val filtered = rowWidths.indices
             .filter { rowWidths[it] in lo..hi }
-        if (filtered.size < MIN_VALID_ROWS) return Triple(-1, -1, 0)
+        if (filtered.size < MIN_VALID_ROWS) {
+            if (hsvBounds != null) {
+                return Triple(hsvBounds.left + roi.left, hsvBounds.right + roi.left, 45)
+            }
+            return Triple(-1, -1, 0)
+        }
 
         val filtLeft  = filtered.map { leftEdges[it] }.sorted()
         val filtRight = filtered.map { rightEdges[it] }.sorted()
@@ -540,7 +552,7 @@ class DbhProcessor(private val context: Context) {
         } else {
             proposalAgreement
         }
-        val hsvAgreement = hsvEvidence?.let { evidence ->
+        val hsvAgreement = usableHsvEvidence?.let { evidence ->
             val inside = filtered.map { index ->
                 val row = validRows[index]
                 val left = (leftEdges[index] - roi.left + 2).coerceIn(0, roiW - 1)
@@ -634,11 +646,11 @@ class DbhProcessor(private val context: Context) {
         val expectedWidth = if (
             expectedLeftLocal != null && expectedRightLocal != null && expectedRightLocal > expectedLeftLocal
         ) expectedRightLocal - expectedLeftLocal else null
-        val searchRadius = expectedWidth?.let { (it * 0.22f).toInt().coerceAtLeast(8) }
+        val searchRadius = expectedWidth?.let { (it * 0.28f).toInt().coerceAtLeast(10) }
 
         // Search near the detector/mask boundaries rather than selecting bark
         // texture or a background edge anywhere in the half-frame.
-        var leftEdge = -1; var maxG = SOBEL_EDGE_THRESHOLD
+        var leftEdge = -1; var bestScore = Float.NEGATIVE_INFINITY
         val lFrom = if (expectedLeftLocal != null && searchRadius != null) {
             maxOf(maskL, expectedLeftLocal - searchRadius, 1)
         } else maskL.coerceAtLeast(1)
@@ -647,12 +659,17 @@ class DbhProcessor(private val context: Context) {
         } else minOf(maskR, half)
         for (x in lFrom until lTo) {
             val g = sobelX[rowOffset + x]
-            val score = edgeScore(g, hsvLikelihood, rowOffset, x, roiW, insideOnRight = true)
-            if (score > maxG) { maxG = score; leftEdge = x }
+            if (g < SOBEL_EDGE_THRESHOLD) continue
+            val proximity = expectedLeftLocal?.let {
+                1f - (abs(x - it).toFloat() / searchRadius!!.coerceAtLeast(1)).coerceIn(0f, 1f)
+            } ?: 0.5f
+            val score = edgeScore(g, hsvLikelihood, rowOffset, x, roiW, insideOnRight = true) *
+                (0.78f + 0.22f * proximity)
+            if (score > bestScore) { bestScore = score; leftEdge = x }
         }
 
         // Right edge: strongest Sobel gradient in right half of search range
-        var rightEdge = -1; maxG = SOBEL_EDGE_THRESHOLD
+        var rightEdge = -1; bestScore = Float.NEGATIVE_INFINITY
         val rFrom = if (expectedRightLocal != null && searchRadius != null) {
             maxOf(maskL, expectedRightLocal - searchRadius, 1)
         } else maxOf(maskL, half)
@@ -661,8 +678,13 @@ class DbhProcessor(private val context: Context) {
         } else maskR.coerceAtMost(roiW - 2)
         for (x in rTo downTo rFrom) {
             val g = sobelX[rowOffset + x]
-            val score = edgeScore(g, hsvLikelihood, rowOffset, x, roiW, insideOnRight = false)
-            if (score > maxG) { maxG = score; rightEdge = x }
+            if (g < SOBEL_EDGE_THRESHOLD) continue
+            val proximity = expectedRightLocal?.let {
+                1f - (abs(x - it).toFloat() / searchRadius!!.coerceAtLeast(1)).coerceIn(0f, 1f)
+            } ?: 0.5f
+            val score = edgeScore(g, hsvLikelihood, rowOffset, x, roiW, insideOnRight = false) *
+                (0.78f + 0.22f * proximity)
+            if (score > bestScore) { bestScore = score; rightEdge = x }
         }
 
         return Pair(leftEdge, rightEdge)

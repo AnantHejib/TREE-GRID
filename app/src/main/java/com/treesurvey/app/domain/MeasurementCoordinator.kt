@@ -60,15 +60,27 @@ class MeasurementCoordinator(
         val capturedDetection = YoloTreeDetector.detect(
             detectionBitmap,
             rangeM,
-            detectionBitmap.width * focalLengthRatio
+            detectionBitmap.width * focalLengthRatio,
+            useTemporalTracking = false,
+            publishResult = false
         )
         detectionBitmap.recycle()
         val capturedTrunk = capturedDetection.treeBox ?: return MeasurementResult.Error(
             "Trunk was not detected in the captured image — align one clear trunk and retake"
         )
         val previewWidth = previewTrunkBounds.width().coerceAtLeast(0.001f)
-        val widthDisagreement = kotlin.math.abs(capturedTrunk.rect.width() - previewWidth) / previewWidth
-        if (capturedTrunk.confidence < 0.55f || widthDisagreement > 0.35f) {
+        val widthDisagreement = DbhCaptureValidator.widthDisagreement(
+            previewWidth, capturedTrunk.rect.width()
+        )
+        Log.i(TAG, "Capture validation: confidence=${capturedTrunk.confidence} " +
+            "previewWidth=$previewWidth capturedWidth=${capturedTrunk.rect.width()} " +
+            "widthDisagreement=$widthDisagreement")
+        // Preview analysis and ImageCapture may use different sensor crops.
+        // Reject only a weak detection or a major scene change; the final DBH
+        // always uses boundaries re-detected on the captured JPEG.
+        if (!DbhCaptureValidator.accepts(
+                capturedTrunk.confidence, previewWidth, capturedTrunk.rect.width()
+            )) {
             return MeasurementResult.Error(
                 "Trunk boundaries changed during capture — hold steady and retake"
             )
