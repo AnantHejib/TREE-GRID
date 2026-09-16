@@ -38,11 +38,14 @@ class ConnectionManager(private val context: Context) {
      * Connect to the pod over the given SSID.
      * @param ssid The pod's Wi-Fi SSID. Null uses demo/mock mode.
      */
-    suspend fun connect(ssid: String?) {
+    suspend fun connect(ssid: String?, password: String = "") {
         if (_appState.value != AppState.DISCONNECTED && _appState.value != AppState.ERROR) return
         try {
             _appState.value = AppState.CONNECTING
             _errorMessage.value = null
+            telemetryJob?.cancelAndJoin()
+            podClient?.disconnect()
+            _handshake.value = null
             telemetryStore.clear()
 
             val client: PodClient = if (ssid == null) {
@@ -54,7 +57,7 @@ class ConnectionManager(private val context: Context) {
             }
             podClient = client
 
-            val handshake = client.connect(ssid ?: "TREEPOD-DEMO")
+            val handshake = client.connect(ssid ?: "TREEPOD-DEMO", password)
             _handshake.value = handshake
 
             _appState.value = AppState.CHECKING
@@ -66,6 +69,7 @@ class ConnectionManager(private val context: Context) {
                 } catch (e: CancellationException) {
                     Log.d(TAG, "Telemetry stream cancelled")
                 } catch (e: Exception) {
+                    telemetryStore.clear()
                     Log.e(TAG, "Telemetry stream error", e)
                     _appState.value = AppState.ERROR
                     _errorMessage.value = "Telemetry lost: ${e.message}"
@@ -75,7 +79,13 @@ class ConnectionManager(private val context: Context) {
             // Transition to READY after a brief preflight delay (preflight done in DeviceCheckViewModel)
             // The DeviceCheckViewModel will call setReady() after all checks pass.
 
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) { disconnect() }
+            throw e
         } catch (e: Exception) {
+            podClient?.disconnect()
+            podClient = null
+            _handshake.value = null
             Log.e(TAG, "Connection failed", e)
             _appState.value = AppState.ERROR
             _errorMessage.value = e.message ?: "Connection failed"
@@ -104,8 +114,8 @@ class ConnectionManager(private val context: Context) {
         _appState.value = AppState.READY
     }
 
-    suspend fun triggerAndDownloadJpeg(measurementId: String): ByteArray {
-        return podClient?.triggerAndDownloadJpeg(measurementId) ?: ByteArray(0)
+    suspend fun triggerAndDownloadJpeg(measurementId: String): PodCapture {
+        return podClient?.triggerAndDownloadJpeg(measurementId) ?: error("TreePod is disconnected")
     }
 
     suspend fun disconnect() {

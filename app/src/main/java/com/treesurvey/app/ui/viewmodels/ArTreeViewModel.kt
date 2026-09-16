@@ -217,35 +217,10 @@ class ArTreeViewModel(
         _measurement.value = res
     }
 
+    // This legacy AR prototype contains simulated geometry and must never create
+    // survey records. Survey navigation uses the calibrated DBH workflow.
     fun saveMeasurement(deviceSerial: String = "PHONE-YOLO-AR") {
-        val m = _measurement.value ?: return
-        val id = UUID.randomUUID().toString()
-
-        viewModelScope.launch {
-            localRepository.saveMeasurement(
-                MeasurementEntity(
-                    measurementId = id,
-                    sessionId = "session-yolo-v2",
-                    deviceSerial = deviceSerial,
-                    mode = MeasurementMode.DBH,
-                    timestampMs = System.currentTimeMillis(),
-                    calibrationId = "YOLO-V8-TREE",
-                    firmwareVersion = "2.0.0",
-                    modelVersion = "YOLOv8-Tree-Seg",
-                    rangeM = m.estimatedDistanceM,
-                    rangeQuality = m.confidencePercent / 100f,
-                    pitchDeg = m.branchAngleDeg,
-                    rollDeg = 0f,
-                    batteryPercent = 95,
-                    jpegPath = "",
-                    derivedValueCm = m.diameterCm,
-                    confidencePercent = m.confidencePercent,
-                    qualityFlags = if (m.targetMode == ArTreeTracker.TargetMode.MAIN_BRANCH) 0x10 else 0,
-                    accepted = true
-                )
-            )
-            _isSaved.value = true
-        }
+        _isSaved.value = false
     }
 
     fun resetSaved() {

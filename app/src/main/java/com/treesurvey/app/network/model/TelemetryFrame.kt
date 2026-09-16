@@ -24,8 +24,8 @@ data class TelemetryFrame(
     val podState: String = "idle",
     val timestampMs: Long = 0L
 ) {
-    val rangeValid: Boolean get() = !rangeM.isNaN() && rangeM > 0.5f && rangeQuality >= 0.5f
-    val isStale: Boolean get() = System.currentTimeMillis() - timestampMs > 2_000L
+    val rangeValid: Boolean get() = rangeM.isFinite() && rangeM in 0.5f..30f && rangeQuality.isFinite() && rangeQuality in 0.8f..1f
+    val isStale: Boolean get() = System.currentTimeMillis() - timestampMs !in 0L..1_000L
 
     companion object {
         val EMPTY = TelemetryFrame(timestampMs = 0L)

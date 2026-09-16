@@ -1,747 +1,278 @@
 package com.treesurvey.app.ui.screens
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Matrix
-import android.hardware.camera2.CameraCharacteristics
-import android.util.SizeF
+import android.graphics.RectF
+import android.hardware.*
+import android.hardware.camera2.CaptureRequest
+import android.os.SystemClock
+import android.util.Rational
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.ImageCapture
-import androidx.camera.core.ImageCaptureException
-import androidx.camera.core.ImageProxy
-import androidx.camera.core.Preview
-import androidx.camera.camera2.interop.Camera2CameraInfo
-import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.camera2.interop.*
+import androidx.camera.core.*
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import com.treesurvey.app.domain.YoloTreeDetector
-import com.treesurvey.app.domain.TrunkAlignment
-import com.treesurvey.app.network.model.TelemetryFrame
-import com.treesurvey.app.ui.theme.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.treesurvey.app.domain.*
 import com.treesurvey.app.ui.viewmodels.DbhUiState
 import com.treesurvey.app.ui.viewmodels.DbhViewModel
-import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.delay
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
 @Composable
-fun DbhScreen(
-    viewModel: DbhViewModel,
-    onResultReady: () -> Unit,
-    onBack: () -> Unit
-) {
+fun DbhScreen(viewModel: DbhViewModel, onResultReady: () -> Unit, onBack: () -> Unit) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-
-    val uiState  by viewModel.uiState.collectAsState()
+    val owner = LocalLifecycleOwner.current
+    val state by viewModel.uiState.collectAsState()
     val telemetry by viewModel.telemetry.collectAsState()
-    val errorMessage by viewModel.errorMessage.collectAsState()
-
-    var distanceText by remember { mutableStateOf("") }
-    var distanceWasEdited by remember { mutableStateOf(false) }
-    var phoneOptics by remember { mutableStateOf(PhoneCameraOptics.fallback()) }
-    val measurementDistance = distanceText.toFloatOrNull()?.takeIf { it in 0.5f..30f }
-
-    LaunchedEffect(telemetry.rangeValid, telemetry.rangeM) {
-        if (!distanceWasEdited && telemetry.rangeValid && telemetry.rangeM in 0.5f..30f) {
-            distanceText = String.format(java.util.Locale.US, "%.2f", telemetry.rangeM)
-        }
+    val handshake by com.treesurvey.app.network.ConnectionManager.getInstance(context).handshake.collectAsState()
+    val realPod = handshake?.let { !it.deviceSerial.startsWith("DEMO") && it.rangefinderAvailable } == true
+    val message by viewModel.errorMessage.collectAsState()
+    val busy = state == DbhUiState.CAPTURING || state == DbhUiState.PROCESSING
+    var permitted by remember { mutableStateOf(hasCameraAccess(context)) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        permitted = hasCameraAccess(context)
     }
-
-    val currentDistance by rememberUpdatedState(measurementDistance ?: 1f)
-    val currentOptics by rememberUpdatedState(phoneOptics)
-
-    // ── Camera Permission ───────────────────────────────────────────────
-    var hasCameraPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        )
-    }
-    var hasLocationPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        )
-    }
-    val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) {
-        hasCameraPermission = ContextCompat.checkSelfPermission(
-            context, Manifest.permission.CAMERA
-        ) == PackageManager.PERMISSION_GRANTED
-        hasLocationPermission = ContextCompat.checkSelfPermission(
-            context, Manifest.permission.ACCESS_COARSE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-    }
-
     LaunchedEffect(Unit) {
-        if (!hasCameraPermission || !hasLocationPermission) permissionLauncher.launch(arrayOf(
-            Manifest.permission.CAMERA,
-            Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.ACCESS_COARSE_LOCATION
-        ))
+        if (!permitted || ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED)
+            permission.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
     }
-
-    // ── Live YOLO Detection Results ─────────────────────────────────────
-    val liveDetection by YoloTreeDetector.frameResult.collectAsState()
-    val trunkAlignment = if ((liveDetection?.treeBox?.confidence ?: 0f) >= 0.50f) {
-        TrunkAlignment.fromNormalizedCenter(liveDetection?.treeBox?.rect?.centerX())
-    } else TrunkAlignment.NO_TRUNK
-    var centeredFrameCount by remember { mutableIntStateOf(0) }
-    LaunchedEffect(liveDetection) {
-        centeredFrameCount = if (trunkAlignment == TrunkAlignment.CENTERED) {
-            (centeredFrameCount + 1).coerceAtMost(6)
-        } else {
-            0
+    var distance by remember { mutableStateOf("") }
+    var uncertainty by remember { mutableStateOf("") }
+    var usePod by remember { mutableStateOf(false) }
+    var offset by remember { mutableStateOf("") }
+    var mountingConfirmed by remember { mutableStateOf(false) }
+    var heightConfirmed by remember { mutableStateOf(false) }
+    var tick by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    var frame by remember { mutableStateOf<YoloTreeDetector.YoloFrameResult?>(null) }
+    var optics by remember { mutableStateOf<PhoneCameraFrames.Calibration?>(null) }
+    var cameraError by remember { mutableStateOf<String?>(null) }
+    var capture by remember { mutableStateOf<ImageCapture?>(null) }
+    var frames by remember { mutableStateOf<PhoneCameraFrames?>(null) }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    val previewView = remember { PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER } }
+    val executor = remember { Executors.newSingleThreadExecutor() }
+    val main = remember { ContextCompat.getMainExecutor(context) }
+    val capturing = remember { AtomicBoolean(false) }
+    val disposed = remember { AtomicBoolean(false) }
+    val level = rememberPhoneLevel()
+    val currentLevel by rememberUpdatedState(level)
+    val trunk = frame?.takeIf { tick - it.capturedAtElapsedRealtimeMs in 0L..500L }?.treeBox?.takeIf { it.fresh }
+    val alignment = TrunkAlignment.fromNormalizedCenter(trunk?.let { (it.measurementLeftNormalized + it.measurementRightNormalized) / 2 })
+    val stable = trunk != null && trunk.stableFrameCount >= 4 && alignment == TrunkAlignment.CENTERED
+    val range = if (usePod) { if (!realPod) null else CaptureRange.pod(telemetry.rangeM, telemetry.rangeQuality, telemetry.timestampMs,
+        System.currentTimeMillis(), offset.toFloatOrNull(), uncertainty.toFloatOrNull(), mountingConfirmed) }
+        else CaptureRange.manual(distance.toFloatOrNull(), uncertainty.toFloatOrNull())
+    val ready = !busy && capture != null && stable && range != null && optics != null && heightConfirmed && (level == null || level.isLevel)
+    LaunchedEffect(state) {
+        capturing.set(busy)
+        if (state == DbhUiState.RESULT) onResultReady()
+    }
+    LaunchedEffect(owner) {
+        while (true) {
+            tick = SystemClock.elapsedRealtime()
+            permitted = hasCameraAccess(context)
+            delay(150)
         }
     }
-    val alignmentStable = trunkAlignment == TrunkAlignment.CENTERED && centeredFrameCount >= 4
-
-    var imageCapture: ImageCapture? by remember { mutableStateOf(null) }
-    var activeCameraProvider: ProcessCameraProvider? by remember { mutableStateOf(null) }
-    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
-
+    DisposableEffect(owner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) { frame = null; heightConfirmed = false }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
+    }
     DisposableEffect(Unit) {
-        onDispose {
-            activeCameraProvider?.unbindAll()
-            analysisExecutor.shutdown()
-            imageCapture = null
-        }
+        onDispose { disposed.set(true); executor.shutdown() }
     }
-
-    LaunchedEffect(uiState) {
-        if (uiState == DbhUiState.RESULT) onResultReady()
-    }
-
-    Box(modifier = Modifier.fillMaxSize().background(BgDeep)) {
-
-        // ── 1. Live Phone Camera Preview ────────────────────────────────
-        if (hasCameraPermission) {
-            AndroidView(
-                factory = { ctx ->
-                    val previewView = PreviewView(ctx)
-                    val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
-                    cameraProviderFuture.addListener({
-                        val cameraProvider = cameraProviderFuture.get()
-                        activeCameraProvider = cameraProvider
-                        // Preview use case
-                        val preview = Preview.Builder().build().also {
-                            it.setSurfaceProvider(previewView.surfaceProvider)
-                        }
-                        // Capture use case
-                        val capture = ImageCapture.Builder()
-                            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                            .build()
-                        imageCapture = capture
-
-                        // ── Real-time ImageAnalysis use case ──────────────
-                        val analyzer = ImageAnalysis.Builder()
-                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
-                            .build()
-                        analyzer.setAnalyzer(analysisExecutor) { imageProxy ->
-                            try {
-                                val bmp = imageProxy.toBitmap()
-                                    ?: imageProxy.toRgbaBitmap()
-                                if (bmp != null) {
-                                    // Rotate to upright orientation
-                                    val rotated = rotateBitmap(bmp, imageProxy.imageInfo.rotationDegrees.toFloat())
-                                    val focalPx = rotated.width * currentOptics.horizontalFocalRatio(
-                                        imageProxy.imageInfo.rotationDegrees
-                                    )
-                                    YoloTreeDetector.detect(rotated, currentDistance, focalPx)
-                                }
-                            } catch (e: Exception) {
-                                // Silently skip bad frames
-                            } finally {
-                                imageProxy.close()
-                            }
-                        }
-
-                        val cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
+    DisposableEffect(permitted, viewportSize, owner) {
+        heightConfirmed = false
+        val cancelled = AtomicBoolean(false)
+        var provider: ProcessCameraProvider? = null
+        var owned: Array<UseCase> = emptyArray()
+        var analysis: ImageAnalysis? = null
+        if (permitted && viewportSize.width > 0 && viewportSize.height > 0) {
+            val future = ProcessCameraProvider.getInstance(context)
+            future.addListener({
+                if (!cancelled.get()) try {
+                    val p = future.get()
+                    provider = p
+                    val selector = CameraSelector.DEFAULT_BACK_CAMERA
+                    val info = selector.filter(p.availableCameraInfos).first()
+                    val mapping = PhoneCameraFrames(Camera2CameraInfo.from(info))
+                    val rotation = previewView.display?.rotation ?: 0
+                    val previewBuilder = Preview.Builder().setTargetRotation(rotation)
+                    Camera2Interop.Extender(previewBuilder).apply {
+                        setSessionCaptureCallback(mapping.callback)
+                        setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+                        setCaptureRequestOption(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF)
+                    }
+                    val preview = previewBuilder.build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
+                    val shot = ImageCapture.Builder().setTargetRotation(rotation).setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY).build()
+                    val analyzer = ImageAnalysis.Builder().setTargetRotation(rotation)
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888).build()
+                    analysis = analyzer
+                    executor.execute { YoloTreeDetector.initialize(context); YoloTreeDetector.resetTracking() }
+                    analyzer.setAnalyzer(executor) { image ->
                         try {
-                            cameraProvider.unbindAll()
-                            val camera = cameraProvider.bindToLifecycle(
-                                lifecycleOwner, cameraSelector,
-                                preview, capture, analyzer
-                            )
-                            phoneOptics = PhoneCameraOptics.from(
-                                Camera2CameraInfo.from(camera.cameraInfo)
-                            )
-                        } catch (e: Exception) {
-                            e.printStackTrace()
-                        }
-                    }, ContextCompat.getMainExecutor(ctx))
-                    previewView
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            // Permission required state
-            Box(
-                modifier = Modifier.fillMaxSize().background(BgDeep).padding(24.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(Icons.Default.CameraAlt, contentDescription = null, tint = ForestTeal, modifier = Modifier.size(64.dp))
-                    Spacer(Modifier.height(16.dp))
-                    Text("Camera Access Required", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(8.dp))
-                    Text("Kinetics TreeGrid needs camera access to capture tree trunk images and compute DBH.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                    Spacer(Modifier.height(20.dp))
-                    Button(
-                        onClick = { permissionLauncher.launch(arrayOf(
-                            Manifest.permission.CAMERA,
-                            Manifest.permission.ACCESS_FINE_LOCATION,
-                            Manifest.permission.ACCESS_COARSE_LOCATION
-                        )) },
-                        colors = ButtonDefaults.buttonColors(containerColor = ForestTeal, contentColor = BgDeep)
-                    ) { Text("Enable Phone Camera", fontWeight = FontWeight.Bold) }
-                }
-            }
-        }
-
-        // ── 2. Real-Time Detection Overlay Canvas ────────────────────────
-        // Shows live bounding boxes from YoloTreeDetector on every frame
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            val det = liveDetection
-
-            if (det != null && hasCameraPermission) {
-
-                val alignmentColor = if (alignmentStable) SensorGreen else SensorAmber
-                drawLine(
-                    color = alignmentColor.copy(alpha = 0.85f),
-                    start = Offset(w / 2f, h * 0.18f),
-                    end = Offset(w / 2f, h * 0.78f),
-                    strokeWidth = if (alignmentStable) 4f else 2f,
-                    pathEffect = if (alignmentStable) null else PathEffect.dashPathEffect(floatArrayOf(12f, 8f))
-                )
-
-                // ── STAGE 1: Trunk Box ─────────────────────────────────
-                val treeBox = det.treeBox
-                if (treeBox != null) {
-                    val color = Color(YoloTreeDetector.ClassLabel.TREE_TRUNK.colorHex)
-                    val rx = treeBox.rect.left * w
-                    val ry = treeBox.rect.top * h
-                    val rw = treeBox.rect.width() * w
-                    val rh = treeBox.rect.height() * h
-
-                    // Live instance-style highlight: the brown fill identifies
-                    // the selected trunk while the outline keeps it visible over bark.
-                    val trunkPath = Path().apply {
-                        val points = treeBox.contourPolyline
-                        if (points.size > 2) {
-                            moveTo(points.first().x * w, points.first().y * h)
-                            points.drop(1).forEach { lineTo(it.x * w, it.y * h) }
-                            close()
-                        } else {
-                            addRect(Rect(rx, ry, rx + rw, ry + rh))
-                        }
-                    }
-                    drawPath(trunkPath, color = Color.Black.copy(alpha = 0.40f), style = Stroke(9f))
-                    drawPath(trunkPath, color = color.copy(alpha = 0.30f))
-                    drawPath(trunkPath, color = color, style = Stroke(5f))
-
-                    // DBH caliper band at keypoint[1]
-                    val dbhKp = treeBox.keypoints.getOrNull(1)
-                    if (dbhKp != null) {
-                        val dbhY = dbhKp.y * h
-                        val edgeHalfHeight = 26f
-                        drawLine(color, Offset(rx, dbhY - edgeHalfHeight), Offset(rx, dbhY + edgeHalfHeight), 4f)
-                        drawLine(color, Offset(rx + rw, dbhY - edgeHalfHeight), Offset(rx + rw, dbhY + edgeHalfHeight), 4f)
-                        drawLine(SensorAmber, Offset(rx, dbhY), Offset(rx + rw, dbhY), 3f)
-                        drawCircle(Color.White, radius = 4f, center = Offset((rx + rx + rw) / 2f, dbhY))
-                    }
-
-                    val trunkCenterX = treeBox.rect.centerX() * w
-                    drawLine(
-                        color = alignmentColor,
-                        start = Offset(trunkCenterX, h * 0.52f),
-                        end = Offset(w / 2f, h * 0.52f),
-                        strokeWidth = 5f
-                    )
-                    drawCircle(alignmentColor, radius = 8f, center = Offset(trunkCenterX, h * 0.52f))
-                }
-
-                // ── STAGE 2: Branch Box (nested inside trunk box) ─────
-                val branchBox = det.branchBox
-                if (branchBox != null && AppSettings.showAdvancedOverlay) {
-                    val bColor = Color(YoloTreeDetector.ClassLabel.MAIN_BRANCH.colorHex)
-                    val bx = branchBox.rect.left * w
-                    val by_ = branchBox.rect.top * h
-                    val bw = branchBox.rect.width() * w
-                    val bh_ = branchBox.rect.height() * h
-
-                    drawRect(bColor.copy(alpha = 0.15f), topLeft = Offset(bx, by_), size = Size(bw, bh_))
-                    drawRect(bColor, topLeft = Offset(bx, by_), size = Size(bw, bh_), style = Stroke(2.2f))
-
-                    branchBox.contourPolyline.takeIf { it.size > 2 }?.let { pts ->
-                        val poly = Path()
-                        poly.moveTo(pts[0].x * w, pts[0].y * h)
-                        pts.drop(1).forEach { p -> poly.lineTo(p.x * w, p.y * h) }
-                        poly.close()
-                        drawPath(poly, color = bColor.copy(alpha = 0.60f), style = Stroke(1.8f))
-                    }
-
-                    branchBox.keypoints.forEach { kp ->
-                        drawCircle(bColor, radius = 7f, center = Offset(kp.x * w, kp.y * h))
-                        drawCircle(Color.White, radius = 3f, center = Offset(kp.x * w, kp.y * h))
-                    }
-                }
-
-                // ── Live DBH readout (if trunk detected) ───────────────
-                val diam = det.trunkDiameter
-                if (diam != null && treeBox != null && AppSettings.showAdvancedOverlay) {
-                    val labelX = treeBox.rect.left * w + 8f
-                    val labelY = treeBox.rect.top * h - 4f
-                    // DBH label tag background
-                    drawRect(
-                        Color(0xCC000000),
-                        topLeft = Offset(labelX - 4f, labelY - 18f),
-                        size = Size(140f, 22f)
-                    )
-                }
-            } else if (hasCameraPermission) {
-                // Static framing guide while waiting for first detection
-                StaticFramingGuide(w, h, ForestTeal.copy(alpha = 0.55f))
-            }
-        }
-
-        // ── 3. Detection HUD chip row ────────────────────────────────────
-        if (hasCameraPermission && liveDetection != null) {
-            val det = liveDetection!!
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 68.dp, start = 16.dp, end = 16.dp)
-                    .fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                DetectionChip(
-                    label = "TRUNK",
-                    value = det.treeBox?.let { "DETECTED ${(it.confidence * 100).toInt()}%" } ?: "SEARCHING",
-                    color = Color(YoloTreeDetector.ClassLabel.TREE_TRUNK.colorHex)
-                )
-                DetectionChip(
-                    label = "ALIGN",
-                    value = when (trunkAlignment) {
-                        TrunkAlignment.MOVE_LEFT -> "← LEFT"
-                        TrunkAlignment.MOVE_RIGHT -> "RIGHT →"
-                        TrunkAlignment.CENTERED -> if (alignmentStable) "LOCKED" else "HOLD"
-                        TrunkAlignment.NO_TRUNK -> "—"
-                    },
-                    color = if (alignmentStable) SensorGreen else SensorAmber
-                )
-                if (measurementDistance != null) det.trunkDiameter?.let { d ->
-                    DetectionChip(
-                        label = "DBH LIVE",
-                        value = "${"%.1f".format(d.diameterCylinderCm)} cm",
-                        color = SensorAmber
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                if (AppSettings.showAdvancedOverlay) DetectionChip(
-                    label = "FPS",
-                    value = "${det.fps.toInt()}",
-                    color = SensorGreen
-                )
-            }
-        }
-
-        // ── 4. Top bar ──────────────────────────────────────────────────
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .background(BgDeep)
-                .padding(horizontal = 8.dp, vertical = 8.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextPrimary)
-                }
-                Text(
-                    "DBH  ·  Live Detection",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
-        // ── 5. Bottom HUD panel ──────────────────────────────────────────
-        if (hasCameraPermission && uiState != DbhUiState.CAPTURING && uiState != DbhUiState.PROCESSING) {
-            val direction = when (trunkAlignment) {
-                TrunkAlignment.MOVE_LEFT -> "←"
-                TrunkAlignment.MOVE_RIGHT -> "→"
-                TrunkAlignment.CENTERED -> if (alignmentStable) "✓" else "◎"
-                TrunkAlignment.NO_TRUNK -> "◎"
-            }
-            val instruction = when (trunkAlignment) {
-                TrunkAlignment.MOVE_LEFT -> "Move camera left"
-                TrunkAlignment.MOVE_RIGHT -> "Move camera right"
-                TrunkAlignment.CENTERED -> "Tree centred — hold steady"
-                TrunkAlignment.NO_TRUNK -> "Point at one clear trunk"
-            }
-            val tint = if (alignmentStable) SensorGreen else TextPrimary
-            Surface(
-                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding()
-                    .padding(top = 132.dp, start = 20.dp, end = 20.dp),
-                color = BgDeep.copy(alpha = 0.86f),
-                shape = MaterialTheme.shapes.large
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(direction, fontSize = 32.sp, color = tint)
-                    Column {
-                        Text(instruction, color = tint, fontWeight = FontWeight.Bold)
-                        Text(
-                            if (alignmentStable) "Aligned with the centre guide" else "Bring the trunk onto the middle line",
-                            color = TextSecondary, style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                }
-            }
-        }
-
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .background(BgDeep)
-                .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            CaptureLocationStatus(viewModel)
-            TelemetryRow(telemetry)
-            Spacer(Modifier.height(10.dp))
-
-            OutlinedTextField(
-                value = distanceText,
-                onValueChange = { value ->
-                    if (value.length <= 5 && value.all { it.isDigit() || it == '.' }) {
-                        distanceWasEdited = true
-                        distanceText = value
-                    }
-                },
-                modifier = Modifier.width(210.dp),
-                enabled = uiState != DbhUiState.CAPTURING && uiState != DbhUiState.PROCESSING,
-                singleLine = true,
-                label = { Text("Lens-to-bark distance") },
-                placeholder = { Text("e.g. 3.50") },
-                suffix = { Text("m") },
-                isError = distanceText.isNotEmpty() && measurementDistance == null,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = ForestTeal,
-                    focusedLabelColor = ForestTeal,
-                    cursorColor = ForestTeal
-                )
-            )
-            Text(
-                if (phoneOptics.isCalibrated) "Phone camera intrinsics detected" else "Camera optics estimated - calibrate for field accuracy",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (phoneOptics.isCalibrated) SensorGreen else SensorAmber
-            )
-            Spacer(Modifier.height(10.dp))
-
-            val guidanceText = when {
-                uiState == DbhUiState.CAPTURING  -> "Capturing phone camera shot…"
-                uiState == DbhUiState.PROCESSING -> "Detecting trunk and refining boundaries…"
-                uiState == DbhUiState.ERROR      -> errorMessage ?: "Measurement failed - retake"
-                !hasCameraPermission             -> "Camera permission needed"
-                measurementDistance == null      -> "Enter the measured distance to the trunk"
-                trunkAlignment == TrunkAlignment.MOVE_LEFT -> "← Move camera left"
-                trunkAlignment == TrunkAlignment.MOVE_RIGHT -> "Move camera right →"
-                trunkAlignment == TrunkAlignment.CENTERED && !alignmentStable -> "Centered - hold steady…"
-                trunkAlignment == TrunkAlignment.CENTERED -> "Centered and locked - tap to measure"
-                else -> "Align one trunk at 1.3 m height"
-            }
-            val guidanceColor = when {
-                uiState == DbhUiState.CAPTURING || uiState == DbhUiState.PROCESSING -> SensorAmber
-                uiState == DbhUiState.ERROR                                          -> SensorRed
-                !hasCameraPermission                                                -> SensorRed
-                alignmentStable                                                     -> SensorGreen
-                liveDetection?.treeBox != null                                      -> SensorAmber
-                else                                                                -> TextSecondary
-            }
-            Text(guidanceText, style = MaterialTheme.typography.titleMedium, color = guidanceColor, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(18.dp))
-
-            // Capture trigger button
-            val canTrigger = hasCameraPermission &&
-                (uiState == DbhUiState.GUIDANCE || uiState == DbhUiState.ERROR) &&
-                measurementDistance != null && alignmentStable && liveDetection?.treeBox != null
-            Box(
-                modifier = Modifier
-                    .size(78.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (canTrigger && liveDetection?.treeBox != null)
-                            Brush.linearGradient(listOf(ForestTeal, ForestTeal))
-                        else if (canTrigger)
-                            Brush.linearGradient(listOf(ForestTeal, ForestTeal))
-                        else
-                            Brush.linearGradient(listOf(OutlineSoft, OutlineBright))
-                    )
-                    .then(
-                        if (canTrigger) Modifier.border(2.dp, SensorGreen.copy(alpha = 0.6f), CircleShape)
-                        else Modifier
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                IconButton(
-                    onClick = {
-                        val capture = imageCapture
-                        val trunk = liveDetection?.treeBox
-                        val distance = measurementDistance
-                        if (capture != null && trunk != null && distance != null && alignmentStable) {
-                            viewModel.onPhoneCaptureStarted()
-                            capture.takePicture(
-                                ContextCompat.getMainExecutor(context),
-                                object : ImageCapture.OnImageCapturedCallback() {
-                                    override fun onCaptureSuccess(image: ImageProxy) {
-                                        val rotationDegrees = image.imageInfo.rotationDegrees
-                                        val bytes = normalizeCapturedJpeg(image)
-                                        val focalRatio = currentOptics.horizontalFocalRatio(rotationDegrees)
-                                        image.close()
-                                        if (bytes == null) {
-                                            viewModel.onPhoneCameraError("Could not decode the captured phone image")
-                                        } else {
-                                            viewModel.onPhoneCameraCaptured(
-                                                bytes,
-                                                distance,
-                                                focalRatio,
-                                                android.graphics.RectF(trunk.rect),
-                                                currentOptics.isCalibrated
-                                            )
-                                        }
-                                    }
-                                    override fun onError(exception: ImageCaptureException) {
-                                        viewModel.onPhoneCameraError(
-                                            exception.message ?: "Phone camera capture failed"
-                                        )
-                                    }
+                            if (!cancelled.get() && !capturing.get() && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                                val calibration = mapping.calibration(image)
+                                val bitmap = PhoneCameraFrames.uprightBitmap(image)
+                                val detected = try { YoloTreeDetector.detect(bitmap, measurementRowNormalized = 0.5f) } finally { bitmap.recycle() }
+                                main.execute {
+                                    if (!cancelled.get() && !capturing.get()) { frame = detected; optics = calibration; cameraError = null }
                                 }
-                            )
-                        } else {
-                            viewModel.onPhoneCameraError("Center the detected trunk, hold steady, and enter its distance")
+                            }
+                        } catch (e: Exception) {
+                            android.util.Log.e("DbhCamera", "Analysis failed", e)
+                            main.execute { if (!cancelled.get()) { frame = null; cameraError = "Camera analysis failed. Reopen measurement." } }
+                        } finally { image.close() }
+                    }
+                    val group = UseCaseGroup.Builder().setViewPort(ViewPort.Builder(Rational(viewportSize.width, viewportSize.height), rotation)
+                        .setScaleType(ViewPort.FILL_CENTER).build()).addUseCase(preview).addUseCase(shot).addUseCase(analyzer).build()
+                    val camera = p.bindToLifecycle(owner, selector, group)
+                    camera.cameraControl.setZoomRatio(1f)
+                    owned = arrayOf(preview, shot, analyzer)
+                    capture = shot; frames = mapping
+                } catch (e: Exception) {
+                    android.util.Log.e("DbhCamera", "Camera initialization failed", e)
+                    cameraError = "Camera unavailable. Close other camera apps and reopen measurement."
+                }
+            }, main)
+        }
+        onDispose {
+            cancelled.set(true); analysis?.clearAnalyzer()
+            if (owned.isNotEmpty()) provider?.unbind(*owned)
+            capture = null; frames = null; frame = null; optics = null
+        }
+    }
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack, enabled = !busy) { Text("Back") }
+            Text("DBH measurement", style = MaterialTheme.typography.titleLarge)
+        }
+        Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black).onSizeChanged { viewportSize = it }) {
+            if (permitted) AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+            Canvas(Modifier.fillMaxSize()) {
+                val y = size.height * 0.5f
+                trunk?.let { t ->
+                    if (t.contourPolyline.isNotEmpty()) {
+                        val path = Path().apply {
+                            t.contourPolyline.forEachIndexed { i, p -> if (i == 0) moveTo(p.x * size.width, p.y * size.height) else lineTo(p.x * size.width, p.y * size.height) }; close()
                         }
-                    },
-                    enabled = canTrigger,
-                    modifier = Modifier.size(78.dp)
-                ) {
-                    Icon(Icons.Default.Camera, "Trigger", tint = BgDeep, modifier = Modifier.size(36.dp))
+                        drawPath(path, Color(0xFFB86A34).copy(alpha = 0.30f))
+                    }
+                    drawLine(Color(0xFFFFC857), Offset(t.measurementLeftNormalized * size.width, y), Offset(t.measurementRightNormalized * size.width, y), 5f)
+                }
+                drawLine(Color.White.copy(alpha = 0.7f), Offset(0f, y), Offset(size.width, y), 1f)
+                drawLine(Color.White.copy(alpha = 0.5f), Offset(size.width / 2, 0f), Offset(size.width / 2, size.height), 1f)
+            }
+            Surface(Modifier.align(Alignment.TopCenter).padding(10.dp), color = Color.Black.copy(alpha = 0.8f), shape = MaterialTheme.shapes.medium) {
+                Column(Modifier.padding(12.dp)) {
+                    Text(if (stable) "Trunk stable" else alignment.guidance, color = Color.White)
+                    Text("Place the line on your measured 1.3 m mark", color = Color.White, style = MaterialTheme.typography.bodySmall)
                 }
             }
+            if (!permitted) Button(onClick = { permission.launch(arrayOf(Manifest.permission.CAMERA)) }, modifier = Modifier.align(Alignment.Center)) { Text("Allow camera") }
+            if (busy) CircularProgressIndicator(Modifier.align(Alignment.Center))
         }
-
-        // ── Processing overlay ───────────────────────────────────────────
-        if (uiState == DbhUiState.PROCESSING || uiState == DbhUiState.CAPTURING) {
-            Box(
-                modifier = Modifier.fillMaxSize().background(BgDeep.copy(alpha = 0.75f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(color = ForestTeal, modifier = Modifier.size(54.dp), strokeWidth = 3.5.dp)
-                    Spacer(Modifier.height(18.dp))
-                    Text(
-                        if (uiState == DbhUiState.CAPTURING) "Capturing Frame…" else "Detecting Trunk and Refining Edges…",
-                        color = TextPrimary, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "Phone intrinsics · Sobel gradients · IQR rejection",
-                        color = TextSecondary, style = MaterialTheme.typography.bodySmall
-                    )
+        Column(Modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            CaptureLocationStatus(viewModel)
+            Text(frame?.detectionSource ?: "Searching for trunk", style = MaterialTheme.typography.bodySmall)
+            Text(when (optics?.hasIntrinsicMetadata) { true -> "Camera metadata mapped to measurement frame"; false -> "Estimated optics: verify against tape measurements"; null -> "Waiting for camera geometry" }, style = MaterialTheme.typography.bodySmall)
+            Text(level?.let { if (it.isLevel) "Phone level" else "Keep phone upright and level (within 5 degrees)" } ?: "Level sensor unavailable: keep phone upright and level", style = MaterialTheme.typography.bodySmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = !usePod, onClick = { usePod = false; heightConfirmed = false }, label = { Text("Manual distance") }, enabled = !busy)
+                FilterChip(selected = usePod, onClick = { usePod = true; heightConfirmed = false }, label = { Text("TreePod") }, enabled = !busy && realPod)
+            }
+            if (usePod) {
+                Text(if (range != null) "Fresh TreePod range: %.2f m".format(range.metres) else "Waiting for valid TreePod range and checked offset")
+                OutlinedTextField(offset, { offset = it; mountingConfirmed = false; heightConfirmed = false }, label = { Text("Sensor-to-lens offset (cm)") }, supportingText = { Text("Positive if sensor is closer to bark than the phone lens. Enter 0 only when aligned.") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), enabled = !busy, modifier = Modifier.fillMaxWidth())
+                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(mountingConfirmed, { mountingConfirmed = it }, enabled = !busy); Text("Mount offset checked; sensor targets this trunk") }
+            } else OutlinedTextField(distance, { distance = it; heightConfirmed = false }, label = { Text("Lens-to-bark distance (m)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), enabled = !busy, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(uncertainty, { uncertainty = it }, label = { Text("Estimated distance error +/- (cm)") }, supportingText = { Text("Use your measuring device's error estimate. Required for uncertainty calculation.") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), enabled = !busy, modifier = Modifier.fillMaxWidth())
+            Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(heightConfirmed, { heightConfirmed = it }, enabled = !busy); Text("Line is on my measured 1.3 m mark; distance checked from this position") }
+            cameraError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
+        Button(enabled = ready, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), onClick = {
+            val shot = capture ?: return@Button
+            val mapping = frames ?: return@Button
+            val reading = range ?: return@Button
+            val detected = trunk ?: return@Button
+            if (!capturing.compareAndSet(false, true)) return@Button
+            val bounds = RectF(detected.measurementLeftNormalized, 0.41f, detected.measurementRightNormalized, 0.59f)
+            viewModel.onPhoneCaptureStarted()
+            shot.takePicture(executor, object : ImageCapture.OnImageCapturedCallback() {
+                override fun onCaptureSuccess(image: ImageProxy) {
+                    try {
+                        check(currentLevel == null || currentLevel!!.isLevel) { "Phone tilted during capture. Level it and retake." }
+                        check(CaptureRange.isFreshAtCapture(reading, System.currentTimeMillis())) { "TreePod range expired during capture. Retry while holding still." }
+                        val calibration = mapping.calibration(image) ?: throw IllegalStateException("Camera frame calibration unavailable. Try another camera device.")
+                        val bitmap = PhoneCameraFrames.uprightBitmap(image)
+                        val jpeg = try { PhoneCameraFrames.jpeg(bitmap) } finally { bitmap.recycle() }
+                        main.execute { if (!disposed.get()) viewModel.onPhoneCameraCaptured(jpeg, reading.metres, calibration.data, bounds, calibration.hasIntrinsicMetadata, 0.5f, true, reading.uncertaintyM) }
+                    } catch (e: Exception) {
+                        main.execute { if (!disposed.get()) viewModel.onPhoneCameraError(e.message ?: "Capture failed") }
+                    } finally { image.close() }
                 }
-            }
-        }
-    }
-}
-
-// ── Helpers ────────────────────────────────────────────────────────────────
-
-private data class PhoneCameraOptics(
-    val focalRatioX: Float,
-    val focalRatioY: Float,
-    val isCalibrated: Boolean
-) {
-    fun horizontalFocalRatio(rotationDegrees: Int): Float =
-        if (rotationDegrees == 90 || rotationDegrees == 270) focalRatioY else focalRatioX
-
-    companion object {
-        fun fallback() = PhoneCameraOptics(0.85f, 0.85f, false)
-
-        @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
-        fun from(cameraInfo: Camera2CameraInfo): PhoneCameraOptics {
-            val intrinsic = cameraInfo.getCameraCharacteristic(
-                CameraCharacteristics.LENS_INTRINSIC_CALIBRATION
-            )
-            val sensorRect = cameraInfo.getCameraCharacteristic(
-                CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE
-            ) ?: cameraInfo.getCameraCharacteristic(
-                CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE
-            )
-            if (intrinsic != null && intrinsic.size >= 2 && sensorRect != null) {
-                val ratioX = intrinsic[0] / sensorRect.width().toFloat()
-                val ratioY = intrinsic[1] / sensorRect.height().toFloat()
-                if (ratioX.isFinite() && ratioY.isFinite() && ratioX > 0f && ratioY > 0f) {
-                    return PhoneCameraOptics(ratioX, ratioY, true)
+                override fun onError(exception: ImageCaptureException) {
+                    main.execute { if (!disposed.get()) viewModel.onPhoneCameraError("Camera capture failed. Please retry.") }
                 }
-            }
+            })
+        }) { Text(if (busy) "Checking measurement..." else "Capture DBH") }
+    }
+}
 
-            val focalMm = cameraInfo.getCameraCharacteristic(
-                CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS
-            )?.firstOrNull()
-            val sensorSize: SizeF? = cameraInfo.getCameraCharacteristic(
-                CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE
-            )
-            if (focalMm != null && sensorSize != null && sensorSize.width > 0f && sensorSize.height > 0f) {
-                return PhoneCameraOptics(
-                    focalRatioX = focalMm / sensorSize.width,
-                    focalRatioY = focalMm / sensorSize.height,
-                    isCalibrated = true
-                )
-            }
-            return fallback()
+private fun hasCameraAccess(context: Context) = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+@Composable
+private fun rememberPhoneLevel(): PhoneLevel? {
+    val context = LocalContext.current
+    val owner = LocalLifecycleOwner.current
+    var level by remember { mutableStateOf<PhoneLevel?>(null) }
+    DisposableEffect(owner) {
+        val manager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        val sensor = manager.getDefaultSensor(Sensor.TYPE_GRAVITY)
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) { level = PhoneLevel.fromGravity(event.values[0], event.values[1], event.values[2]) }
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
         }
+        fun update() {
+            manager.unregisterListener(listener)
+            if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && sensor != null) manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+            else level = null
+        }
+        val observer = LifecycleEventObserver { _, _ -> update() }
+        owner.lifecycle.addObserver(observer); update()
+        onDispose { owner.lifecycle.removeObserver(observer); manager.unregisterListener(listener) }
     }
-}
-
-/** Convert CameraX's unrotated in-memory JPEG into upright JPEG pixels. */
-private fun normalizeCapturedJpeg(image: ImageProxy): ByteArray? = try {
-    val buffer = image.planes[0].buffer.duplicate()
-    val encoded = ByteArray(buffer.remaining())
-    buffer.get(encoded)
-    val decoded = BitmapFactory.decodeByteArray(encoded, 0, encoded.size) ?: return null
-    val upright = rotateBitmap(decoded, image.imageInfo.rotationDegrees.toFloat())
-    ByteArrayOutputStream().use { output ->
-        if (!upright.compress(Bitmap.CompressFormat.JPEG, 95, output)) return null
-        output.toByteArray()
-    }
-} catch (e: Exception) {
-    null
-}
-
-/** Draw corner brackets framing guide (used before first detection arrives) */
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.StaticFramingGuide(
-    w: Float, h: Float, color: Color
-) {
-    val l = w * 0.20f; val r = w * 0.80f
-    val t = h * 0.12f; val b = h * 0.88f
-    val bL = 30f
-    drawLine(color, Offset(l, t), Offset(l + bL, t), 3.5f)
-    drawLine(color, Offset(l, t), Offset(l, t + bL), 3.5f)
-    drawLine(color, Offset(r, t), Offset(r - bL, t), 3.5f)
-    drawLine(color, Offset(r, t), Offset(r, t + bL), 3.5f)
-    drawLine(color, Offset(l, b), Offset(l + bL, b), 3.5f)
-    drawLine(color, Offset(l, b), Offset(l, b - bL), 3.5f)
-    drawLine(color, Offset(r, b), Offset(r - bL, b), 3.5f)
-    drawLine(color, Offset(r, b), Offset(r, b - bL), 3.5f)
-}
-
-/** Convert ImageProxy to Bitmap (RGBA_8888 format, returned from ImageAnalysis) */
-private fun ImageProxy.toRgbaBitmap(): Bitmap? = try {
-    val plane = planes[0]
-    val buffer = plane.buffer.duplicate()
-    val bytes = ByteArray(buffer.remaining())
-    buffer.get(bytes)
-    val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-    bmp.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(bytes))
-    bmp
-} catch (e: Exception) { null }
-
-/** Rotate bitmap to correct phone orientation */
-private fun rotateBitmap(bmp: Bitmap, degrees: Float): Bitmap {
-    if (degrees == 0f) return bmp
-    val matrix = Matrix().apply { postRotate(degrees) }
-    return Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
-}
-
-/** Small HUD chip for detection stats */
-@Composable
-private fun DetectionChip(label: String, value: String, color: Color) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .clip(MaterialTheme.shapes.small)
-            .background(BgDeep.copy(alpha = 0.82f))
-            .border(1.dp, color.copy(alpha = 0.5f), MaterialTheme.shapes.small)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
-    ) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = color, fontSize = 8.sp, letterSpacing = 0.8.sp)
-        Text(value, style = MaterialTheme.typography.labelLarge, color = color, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-    }
-}
-
-@Composable
-private fun TelemetryRow(telemetry: TelemetryFrame) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceEvenly
-    ) {
-        TelemetryChip("POD RANGE", if (telemetry.rangeValid) String.format("%.2f m", telemetry.rangeM) else "Manual", telemetry.rangeValid)
-        TelemetryChip("QUALITY", if (telemetry.rangeQuality > 0) String.format("%.0f%%", telemetry.rangeQuality * 100) else "—", telemetry.rangeQuality > 0)
-        TelemetryChip("MOTION", if (telemetry.motionBelowThreshold) "Steady" else "Moving", telemetry.motionBelowThreshold)
-        TelemetryChip("BAT", if (telemetry.batteryPercent > 0) "${telemetry.batteryPercent}%" else "—", telemetry.batteryPercent > 0)
-    }
-}
-
-@Composable
-private fun TelemetryChip(label: String, value: String, good: Boolean) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .clip(MaterialTheme.shapes.small)
-            .background(BgElevated.copy(alpha = 0.85f))
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-    ) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-        Spacer(Modifier.height(2.dp))
-        Text(value, style = MaterialTheme.typography.labelLarge, color = if (good) SensorGreen else SensorRed, fontWeight = FontWeight.Bold)
-    }
+    return level
 }

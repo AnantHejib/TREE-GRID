@@ -22,7 +22,7 @@ class MockPodClient : PodClient {
     private var streaming = false
     private var mockSsid = "TREEPOD-DEMO"
 
-    override suspend fun connect(ssid: String): PodHandshake {
+    override suspend fun connect(ssid: String, password: String): PodHandshake {
         mockSsid = ssid
         delay(1500) // simulate network latency
         return PodHandshake.demo(ssid)
@@ -57,9 +57,9 @@ class MockPodClient : PodClient {
         }
     }
 
-    override suspend fun triggerAndDownloadJpeg(measurementId: String): ByteArray {
+    override suspend fun triggerAndDownloadJpeg(measurementId: String): PodCapture {
         delay(800) // simulate download
-        return generateSyntheticTreeJpeg()
+        return PodCapture(generateSyntheticTreeJpeg(), 2.5f)
     }
 
     override suspend fun disconnect() {

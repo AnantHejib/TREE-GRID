@@ -39,8 +39,8 @@ fun DbhResultScreen(viewModel: DbhViewModel, onAccept: () -> Unit, onRetake: () 
                 AsyncImage(File(dbh.processedJpegPath), contentDescription = "Detected trunk area and DBH measurement line",
                     contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().height(260.dp))
                 Text("%.1f cm DBH".format(Locale.US, dbh.dbhCm), style = MaterialTheme.typography.headlineLarge)
-                Text("Range %.2f m  |  Confidence %d%%".format(Locale.US, dbh.rangeM, dbh.confidencePercent))
-                Text("Measurement uncertainty: +/- %.1f cm".format(Locale.US, dbh.uncertaintyCm))
+                Text("Range %.2f m | Consistent band rows %d/%d".format(Locale.US, dbh.rangeM, dbh.validEdgeRows, dbh.sampledEdgeRows))
+                Text("Propagated estimate +/- %.1f cm (assumed distance error %.3f m; optics %.1f%%). Not field-validated accuracy.".format(Locale.US, dbh.uncertaintyCm, dbh.assumedRangeStdM, dbh.assumedFocalRelativeStd * 100f))
                 val warnings = buildList {
                     if (dbh.qualityFlags and 0x01 != 0) add("Trunk edge is clipped")
                     if (dbh.qualityFlags and 0x02 != 0) add("Low edge confidence")

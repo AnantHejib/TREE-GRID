@@ -62,7 +62,7 @@ fun HomeScreen(viewModel: HomeViewModel, onNavigateDbh: () -> Unit,
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("More tools", style = MaterialTheme.typography.titleLarge)
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    SurveyToolRow("Live detection", "Inspect trunks and branches", Icons.Default.ViewInAr, onNavigateArTrack)
+                    SurveyToolRow("Live detection", "Frame a trunk and measure DBH", Icons.Default.ViewInAr, onNavigateArTrack)
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
                     SurveyToolRow("Calibration", "Review or update measurement calibration", Icons.Default.Tune, onNavigateCalibration)
                 }

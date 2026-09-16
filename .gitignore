@@ -45,3 +45,6 @@ training/yolo11s_seg/runs/
 # TreePod firmware local credentials and PlatformIO output
 firmware/treepod-esp32/include/secrets.h
 firmware/treepod-esp32/.pio/
+
+# Workspace-local firmware tooling
+.tools/

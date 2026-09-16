@@ -29,96 +29,105 @@ class MeasurementCoordinator(
     suspend fun processPhoneCameraDbh(
         jpegBytes: ByteArray,
         rangeM: Float,
-        focalLengthRatio: Float,
+        calibration: com.treesurvey.app.network.model.CalibrationData,
         previewTrunkBounds: RectF,
-        cameraIntrinsicsAvailable: Boolean
-    ): MeasurementResult {
+        cameraIntrinsicsAvailable: Boolean,
+        measurementRowNormalized: Float = 0.5f,
+        heightConfirmed: Boolean,
+        rangeStdM: Float
+    ): MeasurementResult = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
         val measurementId = UUID.randomUUID().toString()
-        Log.i(TAG, "Processing Phone Camera DBH — id=$measurementId range=${rangeM}m")
-        if (rangeM !in 0.5f..30f) {
-            return MeasurementResult.Error("Enter a measured camera-to-trunk distance between 0.5 m and 30 m")
+        if (!heightConfirmed) return@withContext MeasurementResult.Error(
+            "Confirm the height mark is at breast height before measuring"
+        )
+        if (!rangeM.isFinite() || rangeM !in 0.5f..30f ||
+            !rangeStdM.isFinite() || rangeStdM <= 0f || rangeStdM > rangeM * 0.1f) {
+            return@withContext MeasurementResult.Error("Enter a measured lens-to-bark distance and its uncertainty")
         }
-        if (!focalLengthRatio.isFinite() || focalLengthRatio <= 0f) {
-            return MeasurementResult.Error("Phone camera focal length is unavailable")
+        if (!measurementRowNormalized.isFinite() || measurementRowNormalized !in 0.12f..0.88f ||
+            !calibration.fx.isFinite() || calibration.fx <= 0f ||
+            !calibration.fy.isFinite() || calibration.fy <= 0f) {
+            return@withContext MeasurementResult.Error("Phone camera calibration or height mark is unavailable")
         }
-
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, options)
-        if (options.outWidth <= 0 || options.outHeight <= 0) {
-            return MeasurementResult.Error("Failed to read the phone camera image")
+        if (options.outWidth <= 0 || options.outHeight <= 0 ||
+            options.outWidth != calibration.imageWidthPx || options.outHeight != calibration.imageHeightPx) {
+            return@withContext MeasurementResult.Error("Capture dimensions do not match camera calibration")
         }
-
-        val focalLengthPx = options.outWidth * focalLengthRatio
         var detectionSample = 1
-        while (options.outWidth / detectionSample > 960) detectionSample *= 2
-        val detectionBitmap = BitmapFactory.decodeByteArray(
-            jpegBytes,
-            0,
-            jpegBytes.size,
+        while (maxOf(options.outWidth, options.outHeight) / detectionSample > 1280) detectionSample *= 2
+        val detectionBitmap = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size,
             BitmapFactory.Options().apply { inSampleSize = detectionSample }
-        ) ?: return MeasurementResult.Error("Failed to decode captured image for trunk confirmation")
-        val capturedDetection = YoloTreeDetector.detect(
-            detectionBitmap,
-            rangeM,
-            detectionBitmap.width * focalLengthRatio,
-            useTemporalTracking = false,
-            publishResult = false
+        ) ?: return@withContext MeasurementResult.Error("Failed to decode captured image for trunk confirmation")
+        val capturedDetection = try {
+            YoloTreeDetector.detect(
+                detectionBitmap, rangeM,
+                calibration.fx * detectionBitmap.width.toFloat() / options.outWidth,
+                useTemporalTracking = false, publishResult = false,
+                measurementRowNormalized = measurementRowNormalized
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Captured trunk confirmation failed", e)
+            return@withContext MeasurementResult.Error("Captured trunk confirmation failed. Please retake")
+        } finally { detectionBitmap.recycle() }
+        val capturedTrunk = capturedDetection.treeBox ?: return@withContext MeasurementResult.Error(
+            "Trunk was not detected at the marked height. Align one clear trunk and retake"
         )
-        detectionBitmap.recycle()
-        val capturedTrunk = capturedDetection.treeBox ?: return MeasurementResult.Error(
-            "Trunk was not detected in the captured image — align one clear trunk and retake"
-        )
-        val previewWidth = previewTrunkBounds.width().coerceAtLeast(0.001f)
-        val widthDisagreement = DbhCaptureValidator.widthDisagreement(
-            previewWidth, capturedTrunk.rect.width()
-        )
-        Log.i(TAG, "Capture validation: confidence=${capturedTrunk.confidence} " +
-            "previewWidth=$previewWidth capturedWidth=${capturedTrunk.rect.width()} " +
-            "widthDisagreement=$widthDisagreement")
-        // Preview analysis and ImageCapture may use different sensor crops.
-        // Reject only a weak detection or a major scene change; the final DBH
-        // always uses boundaries re-detected on the captured JPEG.
-        if (!DbhCaptureValidator.accepts(
-                capturedTrunk.confidence, previewWidth, capturedTrunk.rect.width()
-            )) {
-            return MeasurementResult.Error(
-                "Trunk boundaries changed during capture — hold steady and retake"
+        val captureLeft = capturedTrunk.measurementLeftNormalized
+        val captureRight = capturedTrunk.measurementRightNormalized
+        if (!DbhCaptureValidator.accepts(capturedTrunk.confidence,
+                previewTrunkBounds.width(), captureRight - captureLeft,
+                previewTrunkBounds.centerX(), (captureLeft + captureRight) / 2f)) {
+            return@withContext MeasurementResult.Error(
+                "Trunk boundaries changed during capture. Hold steady at the height mark and retake"
             )
         }
-
-        val calibration = com.treesurvey.app.network.model.CalibrationData(
-            calibrationId = if (cameraIntrinsicsAvailable) "PHONE-INTRINSICS" else "PHONE-OPTICS-ESTIMATE",
-            imageWidthPx = options.outWidth,
-            imageHeightPx = options.outHeight,
-            fx = focalLengthPx,
-            fy = focalLengthPx,
-            cx = options.outWidth / 2f,
-            cy = options.outHeight / 2f,
-            laserBoresightX = options.outWidth / 2f,
-            laserBoresightY = options.outHeight / 2f
-        )
-        val result = dbhProcessor.process(
+        val capturedBandBounds = RectF(capturedTrunk.rect).apply {
+            left = captureLeft
+            right = captureRight
+        }
+        dbhProcessor.process(
             jpegBytes = jpegBytes,
             rangeM = rangeM,
             calibration = calibration,
             measurementId = measurementId,
-            trunkHintNormalized = capturedTrunk.rect,
+            trunkHintNormalized = capturedBandBounds,
             additionalQualityFlags = if (cameraIntrinsicsAvailable) 0 else 0x08,
-            rangeStdM = maxOf(0.02f, rangeM * 0.02f)
+            rangeStdM = rangeStdM,
+            measurementRowNormalized = measurementRowNormalized,
+            heightConfirmed = heightConfirmed,
+            // Explicit assumptions until calibration is verified against a target.
+            focalRelativeStd = if (cameraIntrinsicsAvailable) 0.02f else 0.08f
         )
-        Log.i(TAG, "Phone Camera DBH result: $result")
-        return result
     }
 
     /**
      * Execute a complete DBH capture sequence from an external Wi-Fi pod.
      */
-    suspend fun captureDbh(telemetry: TelemetryFrame): MeasurementResult {
+    suspend fun captureDbh(
+        telemetry: TelemetryFrame,
+        heightConfirmed: Boolean,
+        rangeStdM: Float
+    ): MeasurementResult {
         val measurementId = UUID.randomUUID().toString()
+        if (!heightConfirmed) return MeasurementResult.Error("Confirm the marked breast height before measuring")
+        if (telemetry.isStale || !telemetry.rangeValid || !telemetry.motionBelowThreshold) {
+            return MeasurementResult.Error("A fresh, stable TreePod distance is required")
+        }
+        val calibration = calibrationRepo.get()
+        if (!calibration.isUsable || calibration.calibrationId.startsWith("DEMO")) {
+            return MeasurementResult.Error("Calibrate the TreePod camera before taking survey measurements")
+        }
+        if (!rangeStdM.isFinite() || rangeStdM <= 0f || rangeStdM > telemetry.rangeM * 0.1f) {
+            return MeasurementResult.Error("Provide the rangefinder measurement uncertainty")
+        }
         Log.i(TAG, "Pod DBH capture started — id=$measurementId range=${telemetry.rangeM}m")
 
         connectionManager.setCapturing()
-        val jpegBytes = try {
+        val capture = try {
             connectionManager.triggerAndDownloadJpeg(measurementId)
         } catch (e: Exception) {
             connectionManager.setReady_afterMeasurement()
@@ -126,10 +135,14 @@ class MeasurementCoordinator(
         }
 
         connectionManager.setProcessing()
-        val calibration = calibrationRepo.get()
-        val rangeStdM = 0.008f + (1f - telemetry.rangeQuality.coerceIn(0f, 1f)) * 0.05f
+        // Firmware binds this range to the actual JPEG exposure and checks stability.
+        if (!capture.rangeM.isFinite() || capture.rangeM !in 0.5f..30f) {
+            return MeasurementResult.Error("Capture has no synchronized range reading")
+        }
         val result = dbhProcessor.process(
-            jpegBytes, telemetry.rangeM, calibration, measurementId, rangeStdM = rangeStdM
+            capture.jpeg, capture.rangeM, calibration, measurementId,
+            rangeStdM = rangeStdM, heightConfirmed = heightConfirmed,
+            measurementRowNormalized = calibration.laserBoresightY / calibration.imageHeightPx
         )
 
         Log.i(TAG, "DBH result: $result")

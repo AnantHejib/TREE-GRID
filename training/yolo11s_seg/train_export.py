@@ -5,16 +5,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
 from pathlib import Path
 
 import yaml
 
 os.environ.setdefault("YOLO_CONFIG_DIR", str(Path(__file__).with_name(".ultralytics")))
 
-from ultralytics import YOLO
-
-from evaluate_boundaries import evaluate
+from evaluate_boundaries import evaluate, load_measurements
+from validation_gate import Thresholds, deploy_validated_artifact
 
 
 def parse_args() -> argparse.Namespace:
@@ -22,6 +20,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--data", type=Path, default=Path(__file__).with_name("dataset.yaml"))
     parser.add_argument("--epochs", type=int, default=250)
     parser.add_argument("--imgsz", type=int, default=768)
+    parser.add_argument("--export-imgsz", type=int, default=640, help="Exact fixed deployment inference size")
     parser.add_argument("--batch", type=int, default=4)
     parser.add_argument("--device", default="0")
     parser.add_argument("--workers", type=int, default=2)
@@ -31,6 +30,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-width-error", type=float, default=0.08)
     parser.add_argument("--max-dbh-mae-cm", type=float, default=1.5)
     parser.add_argument("--max-dbh-p95-cm", type=float, default=3.0)
+    parser.add_argument("--max-rejection-rate", type=float, default=0.10)
+    parser.add_argument("--max-false-positive-rate", type=float, default=0.05)
+    parser.add_argument("--min-dbh-samples", type=int, default=30)
+    parser.add_argument("--min-negative-samples", type=int, default=10)
     parser.add_argument("--measurements", type=Path, help="Held-out CSV with image_id,distance_m,focal_length_px,dbh_cm")
     parser.add_argument("--min-train-images", type=int, default=100)
     parser.add_argument("--allow-small-dataset", action="store_true", help="Development only; never deploy these weights")
@@ -43,6 +46,8 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
+    from ultralytics import YOLO
+
     args = parse_args()
     dataset_config = yaml.safe_load(args.data.read_text(encoding="utf-8"))
     configured_root = Path(dataset_config["path"])
@@ -54,6 +59,8 @@ def main() -> None:
             f"Only {train_count} training images found; at least {args.min_train_images} camera-specific images are required. "
             "Collect labelled field data or pass --allow-small-dataset for a non-deployable pipeline check."
         )
+    if not args.allow_small_dataset and not load_measurements(args.measurements):
+        raise RuntimeError("Provide real tape-measured capture metadata before deployment training")
     model = YOLO("yolo11s-seg.pt")
     train_result = model.train(
         data=str(args.data),
@@ -102,43 +109,16 @@ def main() -> None:
         best_weights, dataset_root, "test", args.imgsz, args.device, args.measurements
     )
     report = {"mask_map50": mask_map50, **boundary_metrics}
-    (best_weights.parent / "deployment_metrics.json").write_text(
-        json.dumps(report, indent=2) + "\n", encoding="utf-8"
+    (best_weights.parent / "pytorch_diagnostic_metrics.json").write_text(
+        json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8"
     )
-    print(json.dumps(report, indent=2))
-    failures = []
-    if mask_map50 < args.min_mask_map50:
-        failures.append(f"mask mAP50 {mask_map50:.3f} < {args.min_mask_map50:.3f}")
-    if boundary_metrics["mean_boundary_f1"] < args.min_boundary_f1:
-        failures.append(
-            f"boundary F1 {boundary_metrics['mean_boundary_f1']:.3f} < {args.min_boundary_f1:.3f}"
-        )
-    if boundary_metrics["median_centre_width_error"] > args.max_width_error:
-        failures.append(
-            "centre width error "
-            f"{boundary_metrics['median_centre_width_error']:.3f} > {args.max_width_error:.3f}"
-        )
-    if args.measurements is None:
-        failures.append("tape-measured camera/distance metadata CSV was not provided")
-    elif boundary_metrics.get("dbh_mae_cm", float("inf")) > args.max_dbh_mae_cm:
-        failures.append(
-            f"DBH MAE {boundary_metrics.get('dbh_mae_cm', float('inf')):.2f} cm > {args.max_dbh_mae_cm:.2f} cm"
-        )
-    if args.measurements is not None and boundary_metrics.get("dbh_p95_error_cm", float("inf")) > args.max_dbh_p95_cm:
-        failures.append(
-            f"DBH p95 {boundary_metrics.get('dbh_p95_error_cm', float('inf')):.2f} cm > {args.max_dbh_p95_cm:.2f} cm"
-        )
-    if args.allow_small_dataset:
-        failures.append("small-dataset override is active; weights are evaluation-only")
-    if failures:
-        raise RuntimeError("Model not deployed: " + "; ".join(failures))
 
     # Current Ultralytics LiteRT export. w8a32 keeps FP32 activations and avoids
     # representative-dataset calibration while quantizing weights.
     exported = Path(
         trained.export(
             format="litert",
-            imgsz=args.imgsz,
+            imgsz=args.export_imgsz,
             quantize="w8a32",
             nms=False,
             end2end=False,
@@ -150,9 +130,37 @@ def main() -> None:
         if len(candidates) != 1:
             raise RuntimeError(f"Expected one LiteRT model in {exported}, found {len(candidates)}")
         exported = candidates[0]
-    args.android_assets.mkdir(parents=True, exist_ok=True)
+    if not exported.is_file() or exported.suffix.lower() != ".tflite":
+        raise RuntimeError(f"Export did not produce a LiteRT artifact: {exported}")
+
+    # Validation of best.pt cannot prove that quantization/export preserved edges.
+    # Run the exact output artifact through the LiteRT backend before promotion.
+    exported_model = YOLO(str(exported), task="segment")
+    exported_validation = exported_model.val(
+        data=str(args.data), imgsz=args.export_imgsz, device="cpu", split="test", batch=1, rect=False
+    )
+    exported_report = evaluate(
+        exported, dataset_root, "test", args.export_imgsz, "cpu", args.measurements
+    )
+    exported_report["mask_map50"] = float(exported_validation.seg.map50)
+    exported_report["pytorch_diagnostic_metrics"] = "pytorch_diagnostic_metrics.json"
+    (best_weights.parent / "deployment_metrics.json").write_text(
+        json.dumps(exported_report, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+    )
+    print(json.dumps({key: value for key, value in exported_report.items() if key != "per_image"}, indent=2))
+    limits = Thresholds(
+        min_mask_map50=args.min_mask_map50,
+        min_boundary_f1=args.min_boundary_f1,
+        max_width_error=args.max_width_error,
+        max_dbh_mae_cm=args.max_dbh_mae_cm,
+        max_dbh_p95_cm=args.max_dbh_p95_cm,
+        max_rejection_rate=args.max_rejection_rate,
+        max_false_positive_rate=args.max_false_positive_rate,
+        min_dbh_samples=args.min_dbh_samples,
+        min_negative_samples=args.min_negative_samples,
+    )
     destination = args.android_assets / "yolo11s_trunk_seg.tflite"
-    shutil.copy2(exported, destination)
+    deploy_validated_artifact(exported, destination, exported_report, limits, args.allow_small_dataset)
     print(f"Android model written to: {destination.resolve()}")
 
 

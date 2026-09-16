@@ -36,6 +36,12 @@ data class CalibrationData(
     val laserBoresightY: Float,
     val imuToLaserOffsetDeg: Float = 0f
 ) {
+    val isUsable: Boolean get() = calibrationId.isNotBlank() &&
+        calibrationId !in setOf("UNCONFIGURED", "UNKNOWN") && imageWidthPx > 0 && imageHeightPx > 0 &&
+        listOf(fx, fy, cx, cy, k1, k2, p1, p2, laserBoresightX, laserBoresightY, imuToLaserOffsetDeg).all { it.isFinite() } &&
+        fx > 0f && fy > 0f && cx >= 0f && cx < imageWidthPx && cy >= 0f && cy < imageHeightPx &&
+        laserBoresightX >= 0f && laserBoresightX < imageWidthPx && laserBoresightY >= 0f && laserBoresightY < imageHeightPx
+
     companion object {
         /** Placeholder calibration used in demo/mock mode. */
         val DEMO = CalibrationData(

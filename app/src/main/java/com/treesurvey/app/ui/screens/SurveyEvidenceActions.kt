@@ -51,14 +51,15 @@ fun CaptureLocationStatus(viewModel: DbhViewModel) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             permission = hasPermission()
             while (true) {
+                permission = hasPermission()
                 now = android.os.SystemClock.elapsedRealtimeNanos()
                 locationEnabled = locationIsOn()
                 delay(2000)
             }
         }
     }
-    LaunchedEffect(permission, lifecycle) {
-        if (permission) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+    LaunchedEffect(permission, locationEnabled, lifecycle) {
+        if (permission && locationEnabled) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             try {
                 SurveyLocationProvider(context).observe().collect { fix = it; viewModel.updateLiveLocation(it) }
             } finally { viewModel.updateLiveLocation(null); fix = null }

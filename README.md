@@ -168,3 +168,21 @@ Survey, Map and Records share consistent navigation. Home shows local survey cou
 See [survey workflow](docs/SURVEY_WORKFLOW.md) and [PostGIS server setup](server/README.md), including the optional HTTPS proxy. Live sharing requires a deployed server.
 
 GitHub Actions builds the APK, runs unit tests and lint, checks PostGIS, and exercises emulator navigation. APKs, reports and screenshots are workflow artifacts.
+
+
+## DBH and TreePod integration status
+
+The DBH screen uses a shared CameraX viewport for preview, live analysis and
+capture; it measures the confirmed 1.3 m mark using consistent edge rows, a
+checked lens-to-bark distance and mapped camera intrinsics. Detection loss or
+stale readings remove capture readiness. HSV supports boundary refinement;
+without validated trunk weights this remains a labelled classical fallback.
+Uncertainty on the result is propagated from stated assumptions, not a measured
+field accuracy claim. The obsolete simulated AR save path is disabled.
+
+See [DBH training and field validation](docs/DBH_MODEL.md) and the
+[TreePod firmware setup and protocol](firmware/treepod-esp32/README.md).
+Firmware protocol 2 adds password connection, sample freshness, separate sensor
+and camera tasks, and capture-ID/range-bound JPEG retrieval. Physical drivers
+still require the actual board/sensors, pins and calibration. Neither a successful
+build nor the model deployment gate replaces real-device and tape validation.

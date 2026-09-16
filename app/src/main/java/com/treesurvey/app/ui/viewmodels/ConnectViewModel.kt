@@ -15,8 +15,8 @@ class ConnectViewModel(private val connectionManager: ConnectionManager) : ViewM
     val errorMessage = connectionManager.errorMessage.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /** Connect to a real pod by SSID. */
-    fun connectToSsid(ssid: String) {
-        viewModelScope.launch { connectionManager.connect(ssid) }
+    fun connectToSsid(ssid: String, password: String) {
+        viewModelScope.launch { connectionManager.connect(ssid, password) }
     }
 
     /** Start demo mode — no real hardware required. */

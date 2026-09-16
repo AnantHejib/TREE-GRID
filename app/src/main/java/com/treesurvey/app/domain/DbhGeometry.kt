@@ -18,7 +18,7 @@ object DbhGeometry {
         calibratedImageWidthPx: Int,
         actualImageWidthPx: Int
     ): Float {
-        if (calibratedFocalPx <= 0f || calibratedImageWidthPx <= 0 || actualImageWidthPx <= 0) return Float.NaN
+        if (!calibratedFocalPx.isFinite() || calibratedFocalPx <= 0f || calibratedImageWidthPx <= 0 || actualImageWidthPx <= 0) return Float.NaN
         return calibratedFocalPx * actualImageWidthPx.toFloat() / calibratedImageWidthPx.toFloat()
     }
 
@@ -27,10 +27,55 @@ object DbhGeometry {
      * the camera lens to the nearest bark surface of an approximately circular trunk.
      */
     fun cylinderDiameterCm(rangeM: Float, trunkWidthPx: Float, focalLengthPx: Float): Float {
-        if (rangeM <= 0f || trunkWidthPx <= 0f || focalLengthPx <= 0f) return Float.NaN
-        val halfAngle = atan((trunkWidthPx / 2f) / focalLengthPx)
+        return cylinderDiameterFromEdgesCm(rangeM, -trunkWidthPx / 2f, trunkWidthPx / 2f, focalLengthPx, 0f)
+    }
+
+    /** Angular separation of the measured edges about the actual principal point. */
+    fun cylinderDiameterFromEdgesCm(
+        rangeM: Float, leftPx: Float, rightPx: Float, focalLengthPx: Float, principalPointPx: Float
+    ): Float {
+        if (!rangeM.isFinite() || !leftPx.isFinite() || !rightPx.isFinite() ||
+            !focalLengthPx.isFinite() || !principalPointPx.isFinite() ||
+            rangeM <= 0f || rightPx <= leftPx || focalLengthPx <= 0f) return Float.NaN
+        val halfAngle = angularWidthRad(leftPx, rightPx, focalLengthPx, principalPointPx) / 2f
         val sinHalfAngle = sin(halfAngle)
         return 2f * rangeM * sinHalfAngle / (1f - sinHalfAngle) * 100f
+    }
+
+    fun angularWidthRad(leftPx: Float, rightPx: Float, focalLengthPx: Float, principalPointPx: Float): Float =
+        atan((rightPx - principalPointPx) / focalLengthPx) - atan((leftPx - principalPointPx) / focalLengthPx)
+
+    /** Propagated uncertainty from supplied inputs, not a measured accuracy guarantee. */
+    fun estimateFromEdges(
+        rangeM: Float,
+        leftPx: Float,
+        rightPx: Float,
+        focalLengthPx: Float,
+        principalPointPx: Float,
+        rangeStdM: Float,
+        widthStdPx: Float,
+        focalStdPx: Float
+    ): Estimate {
+        val diameter = cylinderDiameterFromEdgesCm(rangeM, leftPx, rightPx, focalLengthPx, principalPointPx)
+        if (!diameter.isFinite() || listOf(rangeStdM, widthStdPx, focalStdPx).any { !it.isFinite() || it < 0f }) {
+            return Estimate(Float.NaN, Float.NaN, Float.NaN)
+        }
+        val width = rightPx - leftPx
+        val midpoint = (leftPx + rightPx) / 2f
+        fun diameterAt(range: Float = rangeM, w: Float = width, focal: Float = focalLengthPx) =
+            cylinderDiameterFromEdgesCm(range, midpoint - w / 2f, midpoint + w / 2f, focal, principalPointPx)
+        fun derivative(value: Float, evaluate: (Float) -> Float): Float {
+            val step = maxOf(value * 0.001f, 0.0001f)
+            return (evaluate(value + step) - evaluate(value - step)) / (2f * step)
+        }
+        val dRange = derivative(rangeM) { diameterAt(range = it) }
+        val dWidth = derivative(width) { diameterAt(w = it) }
+        val dFocal = derivative(focalLengthPx) { diameterAt(focal = it) }
+        return Estimate(
+            diameter,
+            sqrt((dRange * rangeStdM).pow(2) + (dWidth * widthStdPx).pow(2) + (dFocal * focalStdPx).pow(2)),
+            Math.toDegrees(angularWidthRad(leftPx, rightPx, focalLengthPx, principalPointPx).toDouble()).toFloat()
+        )
     }
 
     fun estimate(
@@ -41,28 +86,7 @@ object DbhGeometry {
         widthStdPx: Float,
         focalStdPx: Float
     ): Estimate {
-        val diameter = cylinderDiameterCm(rangeM, trunkWidthPx, focalLengthPx)
-        if (!diameter.isFinite()) return Estimate(Float.NaN, Float.NaN, Float.NaN)
-
-        fun derivative(value: Float, step: Float, evaluate: (Float) -> Float): Float {
-            val safeStep = step.coerceAtLeast(1e-4f)
-            return (evaluate(value + safeStep) - evaluate((value - safeStep).coerceAtLeast(1e-4f))) / (2f * safeStep)
-        }
-        val dRange = derivative(rangeM, maxOf(rangeM * 0.001f, 0.001f)) {
-            cylinderDiameterCm(it, trunkWidthPx, focalLengthPx)
-        }
-        val dWidth = derivative(trunkWidthPx, maxOf(trunkWidthPx * 0.001f, 0.05f)) {
-            cylinderDiameterCm(rangeM, it, focalLengthPx)
-        }
-        val dFocal = derivative(focalLengthPx, maxOf(focalLengthPx * 0.001f, 0.1f)) {
-            cylinderDiameterCm(rangeM, trunkWidthPx, it)
-        }
-        val uncertainty = sqrt(
-            (dRange * rangeStdM.coerceAtLeast(0f)).pow(2) +
-                (dWidth * widthStdPx.coerceAtLeast(0f)).pow(2) +
-                (dFocal * focalStdPx.coerceAtLeast(0f)).pow(2)
-        )
-        val angularWidth = Math.toDegrees(2.0 * atan((trunkWidthPx / 2f / focalLengthPx).toDouble())).toFloat()
-        return Estimate(diameter, uncertainty, angularWidth)
+        return estimateFromEdges(rangeM, -trunkWidthPx / 2f, trunkWidthPx / 2f,
+            focalLengthPx, 0f, rangeStdM, widthStdPx, focalStdPx)
     }
 }

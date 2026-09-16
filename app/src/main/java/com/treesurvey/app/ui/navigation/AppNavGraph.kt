@@ -1,6 +1,7 @@
 package com.treesurvey.app.ui.navigation
 
 import android.content.Context
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -87,7 +88,7 @@ fun AppNavGraph(navController: NavHostController) {
                     com.treesurvey.app.domain.TreeSurveySession.useLatestTree(vm.records.value)
                     navController.navigate(Screen.TreeMeasurement.route)
                 },
-                onNavigateArTrack = { navController.navigate(Screen.ArTreeTrack.route) },
+                onNavigateArTrack = { navController.navigate(Screen.Dbh.route) },
                 onNavigateCalibration = { navController.navigate(Screen.Calibration.route) },
                 onDisconnect = {
                     navController.navigate(Screen.Connect.route)
@@ -96,13 +97,8 @@ fun AppNavGraph(navController: NavHostController) {
         }
 
         composable(Screen.ArTreeTrack.route) {
-            val vm: ArTreeViewModel = viewModel(
-                factory = ArTreeViewModel.factory(context)
-            )
-            ArTreeTrackingScreen(
-                viewModel = vm,
-                onBack = { navController.popBackStack() }
-            )
+            // Old links now enter the measured workflow, never simulated AR.
+            LaunchedEffect(Unit) { navController.navigate(Screen.Dbh.route) { popUpTo(Screen.ArTreeTrack.route) { inclusive = true } } }
         }
 
         composable(Screen.Calibration.route) {

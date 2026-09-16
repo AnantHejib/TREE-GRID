@@ -2,7 +2,10 @@ package com.treesurvey.app.domain
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
 import android.util.Log
 import org.tensorflow.lite.DataType
 import org.tensorflow.lite.Interpreter
@@ -11,6 +14,7 @@ import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 private const val YOLO_TAG = "Yolo11SegModel"
@@ -38,8 +42,19 @@ class Yolo11SegModel private constructor(private val interpreter: Interpreter) {
         }
     }
 
-    fun segment(bitmap: Bitmap, confidenceThreshold: Float = 0.35f): FloatArray? {
-        val input = createInput(bitmap)
+    data class Segmentation(val mask: FloatArray, val confidence: Float)
+
+    fun segment(bitmap: Bitmap, confidenceThreshold: Float = 0.35f): FloatArray? =
+        segmentDetailed(bitmap, confidenceThreshold)?.mask
+
+    @Synchronized
+    fun segmentDetailed(
+        bitmap: Bitmap,
+        confidenceThreshold: Float = 0.35f,
+        measurementRowNormalized: Float = 0.5f
+    ): Segmentation? {
+        val letterbox = ModelLetterbox(bitmap.width, bitmap.height, inputSize)
+        val input = createInput(bitmap, letterbox)
         val outputBuffers = mutableMapOf<Int, Any>()
         val decoded = mutableMapOf<Int, FloatArray>()
 
@@ -73,20 +88,28 @@ class Yolo11SegModel private constructor(private val interpreter: Interpreter) {
                 detectionShape = interpreter.getOutputTensor(detectionIndex).shape(),
                 prototypes = decoded.getValue(prototypeIndex),
                 prototypeShape = interpreter.getOutputTensor(prototypeIndex).shape(),
-                confidenceThreshold = confidenceThreshold
-            )
+                confidenceThreshold = confidenceThreshold,
+                measurementRowInModel = letterbox.modelY(measurementRowNormalized)
+            )?.let { it.copy(mask = letterbox.restoreMask(it.mask)) }
         } catch (e: Exception) {
             Log.w(YOLO_TAG, "YOLO11s-seg inference failed: ${e.message}")
             null
         }
     }
 
-    private fun createInput(bitmap: Bitmap): ByteBuffer {
+    private fun createInput(bitmap: Bitmap, letterbox: ModelLetterbox): ByteBuffer {
         val type = inputTensor.dataType()
         require(type in setOf(DataType.FLOAT32, DataType.UINT8, DataType.INT8))
-        val scaled = Bitmap.createScaledBitmap(bitmap, inputSize, inputSize, true)
+        val scaled = Bitmap.createBitmap(inputSize, inputSize, Bitmap.Config.ARGB_8888)
+        Canvas(scaled).apply {
+            drawColor(Color.rgb(114, 114, 114))
+            drawBitmap(bitmap, null, Rect(letterbox.left, letterbox.top,
+                letterbox.left + letterbox.resizedWidth, letterbox.top + letterbox.resizedHeight),
+                Paint(Paint.FILTER_BITMAP_FLAG))
+        }
         val pixels = IntArray(inputSize * inputSize)
         scaled.getPixels(pixels, 0, inputSize, 0, 0, inputSize, inputSize)
+        scaled.recycle()
         val buffer = ByteBuffer.allocateDirect(
             pixels.size * 3 * bytesPerElement(type)
         ).apply { order(ByteOrder.nativeOrder()) }
@@ -118,8 +141,9 @@ class Yolo11SegModel private constructor(private val interpreter: Interpreter) {
         detectionShape: IntArray,
         prototypes: FloatArray,
         prototypeShape: IntArray,
-        confidenceThreshold: Float
-    ): FloatArray? {
+        confidenceThreshold: Float,
+        measurementRowInModel: Float
+    ): Segmentation? {
         val detectionDims = detectionShape.drop(1)
         val protoDims = prototypeShape.drop(1)
         val maskDim = protoDims.firstOrNull { dim -> detectionDims.any { it == 5 + dim } }
@@ -137,11 +161,23 @@ class Yolo11SegModel private constructor(private val interpreter: Interpreter) {
 
         var bestPrediction = -1
         var bestRank = Float.NEGATIVE_INFINITY
+        // Float exports use pixel xywh; some TFLite exports normalize all xywh.
+        // Choose one convention for the tensor, never separately per coordinate.
+        val coordinatesArePixels = (0 until predictionCount).any { prediction ->
+            (0..3).any { predictionValue(prediction, it) > 2f }
+        }
+        fun coordinate(prediction: Int, channel: Int): Float =
+            predictionValue(prediction, channel) / if (coordinatesArePixels) inputSize.toFloat() else 1f
         for (prediction in 0 until predictionCount) {
             val score = predictionValue(prediction, 4)
-            if (score < confidenceThreshold) continue
-            val rawCenterX = predictionValue(prediction, 0)
-            val normalizedCenterX = if (rawCenterX > 2f) rawCenterX / inputSize else rawCenterX
+            if (!score.isFinite() || score < confidenceThreshold || score > 1f) continue
+            val normalizedCenterX = coordinate(prediction, 0)
+            val centerY = coordinate(prediction, 1)
+            val boxWidth = coordinate(prediction, 2)
+            val boxHeight = coordinate(prediction, 3)
+            if (!normalizedCenterX.isFinite() || !centerY.isFinite() || !boxWidth.isFinite() ||
+                !boxHeight.isFinite() || boxWidth <= 0f || boxHeight <= 0f ||
+                measurementRowInModel !in (centerY - boxHeight / 2f)..(centerY + boxHeight / 2f)) continue
             val rank = score - kotlin.math.abs(normalizedCenterX - 0.5f) * 0.20f
             if (rank > bestRank) {
                 bestRank = rank
@@ -151,8 +187,7 @@ class Yolo11SegModel private constructor(private val interpreter: Interpreter) {
         if (bestPrediction < 0) return null
 
         fun normalized(channel: Int): Float {
-            val value = predictionValue(bestPrediction, channel)
-            return if (value > 2f) value / inputSize else value
+            return coordinate(bestPrediction, channel)
         }
         val centerX = normalized(0)
         val centerY = normalized(1)
@@ -174,26 +209,43 @@ class Yolo11SegModel private constructor(private val interpreter: Interpreter) {
         } else {
             prototypes[(y * protoWidth + x) * maskDim + channel]
         }
+        // Reconstruct once at prototype resolution, then interpolate logits.
+        // Nearest-neighbour upsampling quantizes each edge to a whole prototype
+        // cell (often four input pixels), which noticeably biases small trunks.
+        val logits = FloatArray(protoWidth * protoHeight) { index ->
+            var sum = 0f
+            for (channel in 0 until maskDim) {
+                sum += coefficients[channel] * prototypeValue(channel, index / protoWidth, index % protoWidth)
+            }
+            sum
+        }
 
-        return FloatArray(inputSize * inputSize) { index ->
+        val mask = FloatArray(inputSize * inputSize) { index ->
             val x = index % inputSize
             val y = index / inputSize
-            val nx = x.toFloat() / inputSize
-            val ny = y.toFloat() / inputSize
+            val nx = (x + 0.5f) / inputSize
+            val ny = (y + 0.5f) / inputSize
             if (nx !in left..right || ny !in top..bottom) {
                 0f
             } else {
-                val px = (nx * protoWidth).toInt().coerceIn(0, protoWidth - 1)
-                val py = (ny * protoHeight).toInt().coerceIn(0, protoHeight - 1)
-                var logit = 0f
-                for (channel in 0 until maskDim) {
-                    logit += coefficients[channel] * prototypeValue(channel, py, px)
-                }
+                val px = (nx * protoWidth - 0.5f).coerceIn(0f, (protoWidth - 1).toFloat())
+                val py = (ny * protoHeight - 0.5f).coerceIn(0f, (protoHeight - 1).toFloat())
+                val x0 = floor(px).toInt()
+                val y0 = floor(py).toInt()
+                val x1 = (x0 + 1).coerceAtMost(protoWidth - 1)
+                val y1 = (y0 + 1).coerceAtMost(protoHeight - 1)
+                val dx = px - x0
+                val dy = py - y0
+                val upper = logits[y0 * protoWidth + x0] * (1 - dx) + logits[y0 * protoWidth + x1] * dx
+                val lower = logits[y1 * protoWidth + x0] * (1 - dx) + logits[y1 * protoWidth + x1] * dx
+                val logit = upper * (1 - dy) + lower * dy
                 1f / (1f + exp(-logit))
             }
         }
+        return Segmentation(mask, predictionValue(bestPrediction, 4))
     }
 
+    @Synchronized
     fun close() = interpreter.close()
 
     companion object {

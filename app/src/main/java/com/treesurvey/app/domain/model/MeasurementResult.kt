@@ -10,7 +10,7 @@ sealed class MeasurementResult {
      *
      * @param dbhCm             Diameter at Breast Height in centimetres.
      * @param rangeM            Laser range to trunk in metres.
-     * @param confidencePercent 0–100 confidence (row agreement × mask IoU).
+     * @param confidencePercent Percentage of band rows with consistent boundaries, not accuracy probability.
      * @param leftEdgePx        Refined left trunk edge pixel column (original JPEG coords).
      * @param rightEdgePx       Refined right trunk edge pixel column.
      * @param trunkRowPx        Representative pixel row used for the measurement band.
@@ -28,7 +28,13 @@ sealed class MeasurementResult {
         val rightEdgePx: Int,
         val trunkRowPx: Int,
         val processedJpegPath: String,
-        val qualityFlags: Int = 0
+        val qualityFlags: Int = 0,
+        val validEdgeRows: Int = 0,
+        val sampledEdgeRows: Int = 0,
+        val widthSpreadPx: Float = 0f,
+        val assumedRangeStdM: Float = 0f,
+        val assumedFocalRelativeStd: Float = 0f,
+        val measurementHeightConfirmed: Boolean = false
     ) : MeasurementResult()
 
     /**

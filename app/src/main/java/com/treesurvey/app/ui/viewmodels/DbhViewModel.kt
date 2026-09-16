@@ -15,6 +15,7 @@ import com.treesurvey.app.network.ConnectionManager
 import com.treesurvey.app.network.CloudSyncManager
 import com.treesurvey.app.network.TelemetryStore
 import com.treesurvey.app.network.model.TelemetryFrame
+import com.treesurvey.app.network.model.CalibrationData
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -92,20 +93,24 @@ class DbhViewModel(
     fun onPhoneCameraCaptured(
         jpegBytes: ByteArray,
         rangeM: Float,
-        focalLengthRatio: Float,
+        calibration: CalibrationData,
         trunkBounds: RectF,
-        cameraIntrinsicsAvailable: Boolean
+        cameraIntrinsicsAvailable: Boolean,
+        measurementRowNormalized: Float = 0.5f,
+        heightConfirmed: Boolean,
+        rangeStdM: Float
     ) {
         _uiState.value = DbhUiState.PROCESSING
         viewModelScope.launch {
             val res = coordinator.processPhoneCameraDbh(
-                jpegBytes, rangeM, focalLengthRatio, trunkBounds, cameraIntrinsicsAvailable
+                jpegBytes, rangeM, calibration, trunkBounds, cameraIntrinsicsAvailable,
+                measurementRowNormalized, heightConfirmed, rangeStdM
             )
             _result.value = res
             when (res) {
                 is MeasurementResult.Dbh -> {
                     pendingMeasurementId = UUID.randomUUID().toString()
-                    pendingCalibrationId = if (cameraIntrinsicsAvailable) "PHONE-INTRINSICS" else "PHONE-OPTICS-ESTIMATE"
+                    pendingCalibrationId = calibration.calibrationId
                     _uiState.value = DbhUiState.RESULT
                     saveEvidenceAutomatically()
                 }
@@ -124,12 +129,12 @@ class DbhViewModel(
     }
 
     /** Operator presses the trigger button for external pod. */
-    fun onTrigger() {
+    fun onTrigger(heightConfirmed: Boolean = false, rangeStdM: Float = Float.NaN) {
         freezeLocation()
         val tel = telemetry.value
         _uiState.value = DbhUiState.CAPTURING
         viewModelScope.launch {
-            val res = coordinator.captureDbh(tel)
+            val res = coordinator.captureDbh(tel, heightConfirmed, rangeStdM)
             _result.value = res
             when (res) {
                 is MeasurementResult.Dbh -> {
@@ -179,7 +184,7 @@ class DbhViewModel(
                     timestampMs = previous?.timestampMs ?: capturedAtMs.takeIf { it > 0 } ?: System.currentTimeMillis(),
                     calibrationId = calibration,
                     firmwareVersion = previous?.firmwareVersion ?: firmwareVersion,
-                    modelVersion = "V1.1-CV-Edge",
+                    modelVersion = "V1.2-FixedBand",
                     rangeM = r.rangeM,
                     rangeQuality = 1f,
                     pitchDeg = 0f,

@@ -57,8 +57,8 @@ class DeviceCheckViewModel(
             _preflight.value = _preflight.value.copy(calibration = CheckStatus.CHECKING)
             delay(300)
             val cal = handshake?.calibration
-            val calOk = cal?.calibrationId?.isNotEmpty() == true
-            if (calOk && cal != null) calibrationRepo.update(cal)
+            val calOk = cal?.isUsable == true
+            if (calOk) calibrationRepo.update(cal)
             _preflight.value = _preflight.value.copy(
                 calibration = if (calOk) CheckStatus.PASS else CheckStatus.FAIL
             )

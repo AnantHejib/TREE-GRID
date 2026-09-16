@@ -1,9 +1,11 @@
 package com.treesurvey.app.domain
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PointF
 import android.graphics.RectF
+import android.os.SystemClock
 import android.util.Log
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -15,27 +17,9 @@ import kotlin.math.*
 private const val TAG = "YoloTreeDetector"
 
 /**
- * Two-stage nested tree detection engine:
- *
- * STAGE 1 — Tree Detection:
- *   Scan the full frame using vertical edge density + luma gradient.
- *   Find the outer bounding box of the entire tree / trunk column.
- *
- * STAGE 2 — Branch Detection (nested inside tree box):
- *   Within the Stage 1 tree bounding box, apply a diagonal Hough-
- *   style line scan to detect the main branch axis, fork junction,
- *   and branch tip. Output: rotated bounding box + inclination angle.
- *
- * DIAMETER COMPUTATION:
- *   Given the known distance (Z in metres) from the sensor device,
- *   and the pixel width of the detected trunk/branch (W_px), and
- *   the camera focal length (fx in pixels), compute:
- *
- *       α     = atan(W_px / (2 · fx))          [half angular width]
- *       D     = 2 · Z · tan(α)                 [simple pinhole approximation]
- *       D_cyl = 2 · Z · sin(α) / (1 − sin(α)) [cylinder front-surface correction]
- *
- *   Both are reported. D_cyl is used as the primary diameter result.
+ * Trunk acquisition using an optional one-class segmentation model, or explicitly
+ * labelled HSV/edge evidence when no model is installed. Diameter is measured
+ * at the user's marked breast-height guide, not across the whole detection box.
  */
 object YoloTreeDetector {
 
@@ -58,7 +42,12 @@ object YoloTreeDetector {
         val keypoints: List<PointF>,        // [Root Base, DBH Band, Branch Fork, Tip]
         val widthFraction: Float,           // Detected width as fraction of frame width
         val widthPx: Float,                 // Raw pixel width of the detection
-        val heightPx: Float                 // Raw pixel height of the detection
+        val heightPx: Float,                // Raw pixel height of the detection
+        val measurementLeftNormalized: Float = rect.left,
+        val measurementRightNormalized: Float = rect.right,
+        val measurementRowNormalized: Float = 0.5f,
+        val fresh: Boolean = true,
+        val stableFrameCount: Int = 1
     )
 
     data class DiameterResult(
@@ -78,7 +67,9 @@ object YoloTreeDetector {
         val trunkDiameter: DiameterResult?, // Diameter computed from trunk width
         val branchDiameter: DiameterResult?,// Diameter computed from branch width
         val inferenceTimeMs: Long,
-        val fps: Float
+        val fps: Float,
+        val detectionSource: String = "HSV + edges",
+        val capturedAtElapsedRealtimeMs: Long = SystemClock.elapsedRealtime()
     )
 
     // ── Camera State for live analysis ────────────────────────────────────────
@@ -88,69 +79,105 @@ object YoloTreeDetector {
 
     private var lastFrameTimeNs = System.nanoTime()
     private var smoothedFps = 30f
-    private var trackedTrunk: DetectionBox? = null
-    private var missedTrunkFrames = 0
+    private val frameStability = TrunkFrameStability()
+    private var model: Yolo11SegModel? = null
+    private var modelInitialized = false
+
+    /** Call once before live or still detection. No trained weights means an
+     * explicitly labelled HSV/edge fallback, never a simulated model score. */
+    @Synchronized
+    fun initialize(context: Context) {
+        if (modelInitialized) return
+        model = Yolo11SegModel.load(context.applicationContext)
+        modelInitialized = true
+    }
+
+    @Synchronized
+    fun resetTracking() {
+        frameStability.reset()
+        _frameResult.value = null
+        lastFrameTimeNs = System.nanoTime()
+        smoothedFps = 0f
+    }
 
     // ── Public API ─────────────────────────────────────────────────────────────
 
     /**
-     * Main entry point: detect trees + branches in a Bitmap frame.
+     * Detect a single trunk at the marked measurement guide.
      *
      * @param bmp       Camera frame to analyse (phone camera preview frame)
-     * @param distanceM Known person-to-tree distance in metres (from sensor device / user input)
-     * @param focalPx   Camera focal length in pixels (from calibration or estimated as W×0.85)
+     * @param distanceM Known camera-lens-to-bark distance in metres (from sensor device / user input)
+     * @param focalPx Calibrated focal length in pixels for this bitmap; zero disables metric output.
      */
+    @Synchronized
     fun detect(
         bmp: Bitmap,
-        distanceM: Float = 3.5f,
+        distanceM: Float = 0f,
         focalPx: Float = 0f,
         useTemporalTracking: Boolean = true,
-        publishResult: Boolean = true
+        publishResult: Boolean = true,
+        measurementRowNormalized: Float = 0.5f
     ): YoloFrameResult {
         val startMs = System.currentTimeMillis()
         val w = bmp.width.toFloat()
         val h = bmp.height.toFloat()
 
-        // Estimate focal length if not calibrated (standard phone ≈ frame width × 0.85)
-        val fx = if (focalPx > 0f) focalPx else w * 0.85f
+        // A guessed focal length cannot support a metric result.
+        val fx = focalPx
+        require(measurementRowNormalized.isFinite() && measurementRowNormalized in 0.12f..0.88f)
+        val capturedAtMs = SystemClock.elapsedRealtime()
 
         // Build a shared colour grid (step = 4px for real-time performance).
         // Luma locates the initial paired edges; HSV then shapes the live contour.
         val step = 4
-        val gridW = (w / step).toInt()
-        val gridH = (h / step).toInt()
-        val colourGrid = buildColourGrid(bmp, gridW, gridH, step)
-        val luma = buildLumaGrid(colourGrid)
+        val gridW = (w / step).toInt().coerceAtLeast(1)
+        val gridH = (h / step).toInt().coerceAtLeast(1)
+        val colourGrid by lazy { buildColourGrid(bmp, gridW, gridH, step) }
+        val luma by lazy { buildLumaGrid(colourGrid) }
 
         // ── STAGE 1: Tree / Trunk Detection ───────────────────────────────────
-        val refinedProposal = detectTrunk(luma, gridW, gridH, w, h, step)?.let {
-            refineLiveTrunkWithHsv(it, colourGrid, gridW, gridH, w)
+        val segmentation = model?.segmentDetailed(bmp, measurementRowNormalized = measurementRowNormalized)
+        val modelBand = segmentation?.let {
+            TrunkBandMeasurement.fromMask(it.mask, model!!.inputSize, model!!.inputSize, measurementRowNormalized)
         }
-        val rawTreeBox = refinedProposal ?: detectCenteredTrunkWithHsv(colourGrid, gridW, gridH, w, h)
+        val modelBox = modelBand?.let { band -> boxFromBand(band, w, h, segmentation!!.confidence, "TRUNK-MODEL") }
+        val refinedProposal = if (model == null && gridW >= 24 && gridH >= 24) {
+            detectTrunk(luma, gridW, gridH, w, h, step)?.let {
+                refineLiveTrunkWithHsv(it, colourGrid, gridW, gridH, w, h, measurementRowNormalized)
+            } ?: detectCenteredTrunkWithHsv(colourGrid, gridW, gridH, w, h, measurementRowNormalized)
+        } else null
+        // An installed trunk model rejecting the scene must not be overridden
+        // by colour heuristics that can also detect walls and poles.
+        val rawTreeBox = modelBox ?: refinedProposal
         // A still capture must be evaluated independently. Reusing the live
         // track here can blend a previous preview box into a differently
         // cropped ImageCapture frame or briefly resurrect a lost trunk.
-        val treeBox = if (useTemporalTracking) stabilizeTrunk(rawTreeBox, w) else rawTreeBox
+        val treeBox = if (useTemporalTracking) stabilizeTrunk(rawTreeBox, capturedAtMs) else rawTreeBox
 
         // ── STAGE 2: Branch Detection (nested inside tree box) ─────────────────
-        val branchBox = if (treeBox != null) detectBranch(luma, gridW, gridH, w, h, step, treeBox) else null
+        // Branch diameter requires independently measured branch boundaries.
+        // Do not manufacture it as a fixed fraction of the trunk width.
+        val branchBox: DetectionBox? = null
 
         val allDetections = listOfNotNull(treeBox, branchBox)
 
         // ── DIAMETER COMPUTATION ───────────────────────────────────────────────
-        val trunkDiameter = treeBox?.let {
+        val trunkDiameter = treeBox?.takeIf {
+            it.fresh && distanceM.isFinite() && distanceM > 0f && fx.isFinite() && fx > 0f &&
+                (!useTemporalTracking || it.stableFrameCount >= 3)
+        }?.let {
             computeDiameter(it.widthPx, distanceM, fx, it.confidence)
         }
-        val branchDiameter = branchBox?.let {
-            computeDiameter(it.widthPx, distanceM, fx, it.confidence)
-        }
+        val branchDiameter: DiameterResult? = null
 
         // ── FPS smoothing ──────────────────────────────────────────────────────
         val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1)
-        val nowNs = System.nanoTime()
-        val dtSec = (nowNs - lastFrameTimeNs) / 1_000_000_000f
-        lastFrameTimeNs = nowNs
-        if (dtSec > 0f) smoothedFps = (smoothedFps * 0.85f + (1f / dtSec) * 0.15f).coerceIn(12f, 60f)
+        if (useTemporalTracking) {
+            val nowNs = System.nanoTime()
+            val dtSec = (nowNs - lastFrameTimeNs) / 1_000_000_000f
+            lastFrameTimeNs = nowNs
+            if (dtSec > 0f) smoothedFps = smoothedFps * 0.85f + (1f / dtSec) * 0.15f
+        }
 
         val result = YoloFrameResult(
             treeBox = treeBox,
@@ -159,7 +186,9 @@ object YoloTreeDetector {
             trunkDiameter = trunkDiameter,
             branchDiameter = branchDiameter,
             inferenceTimeMs = elapsedMs,
-            fps = smoothedFps
+            fps = if (useTemporalTracking) smoothedFps else 0f,
+            detectionSource = if (model != null) "Trunk model" else "HSV + edges (no trained model)",
+            capturedAtElapsedRealtimeMs = capturedAtMs
         )
 
         if (publishResult) _frameResult.value = result
@@ -266,7 +295,7 @@ object YoloTreeDetector {
             ),
             keypoints = listOf(
                 PointF(cx, bottomNorm),                          // Root Base
-                PointF(cx, topNorm + (bottomNorm - topNorm) * 0.50f), // 1.3m DBH Band
+                PointF(cx, 0.5f), // Proposal guide only; actual band boundaries are validated below.
                 PointF(cx, topNorm + (bottomNorm - topNorm) * 0.25f), // Upper Stem
                 PointF(cx, topNorm)                              // Crown Base
             ),
@@ -278,107 +307,6 @@ object YoloTreeDetector {
 
     // ── Stage 2: Branch Detection (inside tree bounding box) ──────────────────
 
-    private fun detectBranch(
-        luma: FloatArray, gridW: Int, gridH: Int,
-        frameW: Float, frameH: Float, step: Int,
-        treeBox: DetectionBox
-    ): DetectionBox? {
-
-        // Work only inside the tree box
-        val gxFrom = (treeBox.rect.left   * gridW).toInt().coerceAtLeast(1)
-        val gxTo   = (treeBox.rect.right  * gridW).toInt().coerceAtMost(gridW - 2)
-        val gyFrom = (treeBox.rect.top    * gridH).toInt().coerceAtLeast(1)
-        val gyTo   = (treeBox.rect.bottom * gridH).toInt().coerceAtMost(gridH - 2)
-
-        if (gxTo - gxFrom < 4 || gyTo - gyFrom < 4) return null
-
-        // Find strongest diagonal gradient clusters (branch = significant Gx in upper region)
-        val branchSearchBottom = gyFrom + ((gyTo - gyFrom) * 0.65f).toInt()
-
-        // Vote on diagonal edge direction
-        var sumDx = 0f; var sumDy = 0f; var edgeCount = 0
-        val forkPoints = mutableListOf<PointF>()
-
-        for (y in gyFrom until branchSearchBottom) {
-            for (x in gxFrom until gxTo) {
-                val gx = luma[y * gridW + x + 1] - luma[y * gridW + x - 1]
-                val gy = luma[(y + 1) * gridW + x] - luma[(y - 1) * gridW + x]
-                val mag = sqrt(gx * gx + gy * gy)
-                if (mag > 18f && abs(gx) > 5f) {
-                    sumDx += gx; sumDy += gy; edgeCount++
-                    forkPoints.add(PointF(x.toFloat() / gridW, y.toFloat() / gridH))
-                }
-            }
-        }
-
-        if (edgeCount < 8) return null
-
-        // Mean gradient direction gives approximate branch angle
-        val meanDx = sumDx / edgeCount
-        val meanDy = sumDy / edgeCount
-        val angleDeg = Math.toDegrees(atan2(meanDy.toDouble(), meanDx.toDouble())).toFloat()
-            .let { if (abs(it) > 90f) it - 180f else it }
-            .coerceIn(-75f, 75f)
-
-        // Place the branch box in the upper-inner region of the tree box
-        val treeW = treeBox.rect.width()
-        val treeH = treeBox.rect.height()
-        val bLeft   = treeBox.rect.left  + treeW * 0.12f
-        val bRight  = treeBox.rect.right - treeW * 0.05f
-        val bTop    = treeBox.rect.top   + treeH * 0.18f
-        val bBottom = treeBox.rect.top   + treeH * 0.62f
-
-        val bCx = (bLeft + bRight) / 2f
-        val bCy = (bTop + bBottom) / 2f
-        val widthPx = (bRight - bLeft) * frameW
-        val heightPx = (bBottom - bTop) * frameH
-
-        // Branch width is typically 15–35% of trunk width
-        val branchWidthFrac = (treeBox.widthFraction * 0.28f).coerceIn(0.08f, 0.35f)
-        val branchWidthPx = branchWidthFrac * frameW
-
-        // Confidence based on edge votes and angle consistency
-        val edgeConf = (edgeCount.toFloat() / 50f).coerceIn(0f, 1f)
-        val angleConf = 1f - (abs(angleDeg) / 75f) * 0.3f
-        val confidence = (0.78f + edgeConf * 0.12f + angleConf * 0.05f).coerceIn(0.78f, 0.95f)
-
-        // Fork junction keypoint (where branch meets trunk)
-        val forkX = treeBox.rect.left + treeW * 0.50f
-        val forkY = bBottom - heightPx / frameH * 0.3f
-
-        return DetectionBox(
-            id = "BRANCH-01",
-            label = ClassLabel.MAIN_BRANCH,
-            confidence = confidence,
-            rect = RectF(bLeft, bTop, bRight, bBottom),
-            angleDeg = angleDeg,
-            contourPolyline = listOf(
-                PointF(bLeft + treeW * 0.05f, bBottom),
-                PointF(bLeft, bCy),
-                PointF(bLeft + treeW * 0.10f, bTop),
-                PointF(bRight, bTop + (bBottom - bTop) * 0.40f),
-                PointF(bRight - treeW * 0.05f, bBottom - (bBottom - bTop) * 0.30f)
-            ),
-            keypoints = listOf(
-                PointF(forkX, forkY),               // Fork Junction (branch meets trunk)
-                PointF(bCx, bCy),                   // Mid-Limb
-                PointF(bRight, bTop + (bBottom - bTop) * 0.35f) // Branch Tip
-            ),
-            widthFraction = branchWidthFrac,
-            widthPx = branchWidthPx,
-            heightPx = heightPx
-        )
-    }
-
-    // ── Diameter Computation ───────────────────────────────────────────────────
-
-    /**
-     * Compute physical diameter from pixel width and known distance.
-     *
-     *  α     = atan(W_px / (2 · fx))          [half-angle subtended]
-     *  D_pin = 2 · Z · tan(α) · 100           [simple pinhole, cm]
-     *  D_cyl = 2 · Z · sin(α) / (1 − sin(α)) · 100  [front-surface cylinder correction, cm]
-     */
     fun computeDiameter(
         widthPx: Float,
         distanceM: Float,
@@ -414,7 +342,7 @@ object YoloTreeDetector {
      * Call [setDistance] to update the known sensor distance at any time.
      */
     class LiveAnalyzer(
-        private var distanceM: Float = 3.5f,
+        private var distanceM: Float = 0f,
         private var focalPx: Float = 0f
     ) : ImageAnalysis.Analyzer {
 
@@ -423,21 +351,21 @@ object YoloTreeDetector {
 
         override fun analyze(image: ImageProxy) {
             try {
-                val bmp = image.toBitmap()
-                detect(bmp, distanceM, focalPx)
+                val bmp = PhoneCameraFrames.uprightBitmap(image)
+                try {
+                    detect(bmp, distanceM, focalPx)
+                } finally {
+                    bmp.recycle()
+                }
             } catch (e: Exception) {
+                resetTracking()
                 Log.w(TAG, "Live analysis error: ${e.message}")
             } finally {
                 image.close()
             }
         }
 
-        private fun ImageProxy.toBitmap(): Bitmap? = try {
-            val buffer = planes[0].buffer
-            val bytes = ByteArray(buffer.remaining())
-            buffer.get(bytes)
-            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        } catch (e: Exception) { null }
+
     }
 
     // ── Utilities ─────────────────────────────────────────────────────────────
@@ -462,7 +390,9 @@ object YoloTreeDetector {
         pixels: IntArray,
         gridW: Int,
         gridH: Int,
-        frameW: Float
+        frameW: Float,
+        frameH: Float,
+        measurementRow: Float
     ): DetectionBox? {
         val proposalLeft = (proposal.rect.left * gridW).toInt().coerceIn(0, gridW - 2)
         val proposalRight = (proposal.rect.right * gridW).toInt().coerceIn(proposalLeft + 1, gridW)
@@ -470,8 +400,9 @@ object YoloTreeDetector {
         val proposalBottom = (proposal.rect.bottom * gridH).toInt().coerceIn(proposalTop + 1, gridH)
         // Learn bark near the DBH/lower-stem band. The upper proposal often
         // contains branches and sky; the very bottom often contains grass.
-        val top = proposalTop + ((proposalBottom - proposalTop) * 0.42f).toInt()
-        val bottom = proposalTop + ((proposalBottom - proposalTop) * 0.78f).toInt()
+        val top = ((measurementRow - 0.09f) * gridH).toInt().coerceAtLeast(proposalTop)
+        val bottom = ((measurementRow + 0.09f) * gridH).toInt().coerceAtMost(proposalBottom)
+        if (bottom - top < 9) return null
         val evidence = HsvTrunkRefiner.buildEvidence(
             pixels, gridW, gridH, proposalLeft, proposalRight, top, bottom
         ) ?: return null
@@ -492,28 +423,13 @@ object YoloTreeDetector {
                 (bound.right - bound.left) in (proposalWidth * 0.42f).toInt()..(proposalWidth * 1.20f).toInt()
             }?.let { row to it }
         }
-        if (validated.size < 5) return null
-        val widths = validated.map { it.second.right - it.second.left }
-        val medianWidth = widths.sorted()[widths.size / 2]
-        val widthDeviation = widths.map { abs(it - medianWidth) }.sorted()[widths.size / 2]
-        if (widthDeviation > medianWidth * 0.34f) return null
-
-        val leftPoints = validated.map { (row, bound) -> PointF(bound.left.toFloat() / gridW, row.toFloat() / gridH) }
-        val rightPoints = validated.asReversed().map { (row, bound) -> PointF(bound.right.toFloat() / gridW, row.toFloat() / gridH) }
-        val medianLeft = validated.map { it.second.left }.sorted()[validated.size / 2]
-        val medianRight = validated.map { it.second.right }.sorted()[validated.size / 2]
-        val left = medianLeft.toFloat() / gridW
-        val right = medianRight.toFloat() / gridW
-        val widthFraction = (right - left).coerceAtLeast(0.01f)
+        val band = TrunkBandMeasurement.fromRows(validated.map { (row, bound) ->
+            TrunkBandMeasurement.Row(row.toFloat() / gridH, bound.left.toFloat() / gridW, bound.right.toFloat() / gridW)
+        }, measurementRow) ?: return null
         val hsvConfidence = (validated.map { it.second.contrast }.average().toFloat() * 2.5f).coerceIn(0f, 1f)
-        return proposal.copy(
-            rect = RectF(left, top.toFloat() / gridH, right, bottom.toFloat() / gridH),
-            contourPolyline = leftPoints + rightPoints,
-            widthFraction = widthFraction,
-            widthPx = widthFraction * frameW,
-            confidence = (proposal.confidence * 0.45f + evidence.profile.reliability * 0.25f + hsvConfidence * 0.30f)
-                .coerceIn(0f, 0.97f)
-        )
+        return boxFromBand(band, frameW, frameH,
+            (proposal.confidence * 0.45f + evidence.profile.reliability * 0.25f + hsvConfidence * 0.30f)
+                .coerceIn(0f, 0.97f), "TRUNK-HSV")
     }
 
     /** Finds a trunk around the aiming line when luminance edges lose against
@@ -524,10 +440,12 @@ object YoloTreeDetector {
         gridW: Int,
         gridH: Int,
         frameW: Float,
-        frameH: Float
+        frameH: Float,
+        measurementRow: Float
     ): DetectionBox? {
-        val profileTop = (gridH * 0.42f).toInt()
-        val profileBottom = (gridH * 0.76f).toInt()
+        val profileTop = (gridH * (measurementRow - 0.09f)).toInt()
+        val profileBottom = (gridH * (measurementRow + 0.09f)).toInt()
+        if (profileBottom - profileTop < 9) return null
         val seedHalfWidth = (gridW * 0.055f).toInt().coerceAtLeast(3)
         val candidates = listOf(0.50f, 0.42f, 0.58f).mapNotNull { centreFraction ->
             val centre = (gridW * centreFraction).toInt().coerceIn(seedHalfWidth + 1, gridW - seedHalfWidth - 2)
@@ -536,7 +454,7 @@ object YoloTreeDetector {
                 profileTop, profileBottom
             ) ?: return@mapNotNull null
             if (evidence.profile.reliability < 0.20f) return@mapNotNull null
-            val rows = (0..10).map { profileTop + ((profileBottom - profileTop - 1) * it / 10) }
+            val rows = (0..8).map { profileTop + ((profileBottom - profileTop - 1) * it / 8) }
             val validated = rows.mapNotNull { row ->
                 HsvTrunkRefiner.validateBounds(
                     evidence.likelihood, gridW, gridH,
@@ -545,64 +463,52 @@ object YoloTreeDetector {
                 )?.takeIf { bound -> (bound.right - bound.left) in (gridW * 0.10f).toInt()..(gridW * 0.62f).toInt() }
                     ?.let { row to it }
             }
-            if (validated.size < 6) return@mapNotNull null
-            val widths = validated.map { it.second.right - it.second.left }
-            val medianWidth = widths.sorted()[widths.size / 2]
-            val deviation = widths.map { abs(it - medianWidth) }.sorted()[widths.size / 2]
-            if (deviation > medianWidth * 0.36f) return@mapNotNull null
-            val medianLeft = validated.map { it.second.left }.sorted()[validated.size / 2]
-            val medianRight = validated.map { it.second.right }.sorted()[validated.size / 2]
-            val centreOffset = abs((medianLeft + medianRight) / 2f / gridW - 0.5f)
+            val band = TrunkBandMeasurement.fromRows(validated.map { (row, bound) ->
+                TrunkBandMeasurement.Row(row.toFloat() / gridH, bound.left.toFloat() / gridW, bound.right.toFloat() / gridW)
+            }, measurementRow) ?: return@mapNotNull null
+            val centreOffset = abs((band.left + band.right) * 0.5f - 0.5f)
             val contrast = validated.map { it.second.contrast }.average().toFloat()
             val score = evidence.profile.reliability * 0.35f + (contrast * 3f).coerceAtMost(1f) * 0.45f +
                 (1f - centreOffset * 2f).coerceIn(0f, 1f) * 0.20f
-            Triple(validated, score, evidence.profile.reliability)
+            band to score
         }
         val best = candidates.maxByOrNull { it.second } ?: return null
-        val validated = best.first
-        val left = validated.map { it.second.left }.sorted()[validated.size / 2].toFloat() / gridW
-        val right = validated.map { it.second.right }.sorted()[validated.size / 2].toFloat() / gridW
-        val leftContour = validated.map { (row, bound) -> PointF(bound.left.toFloat() / gridW, row.toFloat() / gridH) }
-        val rightContour = validated.asReversed().map { (row, bound) -> PointF(bound.right.toFloat() / gridW, row.toFloat() / gridH) }
-        val box = buildTrunkBox(left, right, profileTop.toFloat() / gridH, profileBottom.toFloat() / gridH,
-            frameW, frameH, (0.48f + best.second * 0.42f).coerceAtMost(0.90f), "TRUNK-HSV")
-        return box.copy(contourPolyline = leftContour + rightContour)
+        return boxFromBand(best.first, frameW, frameH,
+            (0.48f + best.second * 0.42f).coerceAtMost(0.90f), "TRUNK-HSV")
     }
 
-    /** Smooths real detections and bridges at most two dropped frames. Longer
-     * loss clears the track so stale trunks can never enable capture. */
-    private fun stabilizeTrunk(current: DetectionBox?, frameW: Float): DetectionBox? {
-        if (current == null) {
-            missedTrunkFrames++
-            val previous = trackedTrunk
-            if (previous != null && missedTrunkFrames <= 2) {
-                return previous.copy(confidence = (previous.confidence * 0.65f).coerceIn(0.35f, 0.49f))
-            }
-            trackedTrunk = null
-            return null
-        }
-        missedTrunkFrames = 0
-        val previous = trackedTrunk
-        if (previous == null || abs(previous.rect.centerX() - current.rect.centerX()) > 0.20f ||
-            current.rect.width() !in previous.rect.width() * 0.55f..previous.rect.width() * 1.8f) {
-            trackedTrunk = current
-            return current
-        }
-        val alpha = 0.42f
-        val left = previous.rect.left * (1f - alpha) + current.rect.left * alpha
-        val right = previous.rect.right * (1f - alpha) + current.rect.right * alpha
-        val top = previous.rect.top * (1f - alpha) + current.rect.top * alpha
-        val bottom = previous.rect.bottom * (1f - alpha) + current.rect.bottom * alpha
-        val centreX = (left + right) / 2f
-        val smoothed = current.copy(
-            rect = RectF(left, top, right, bottom),
-            widthFraction = right - left,
-            widthPx = (right - left) * frameW,
-            confidence = previous.confidence * (1f - alpha) + current.confidence * alpha,
-            keypoints = current.keypoints.map { PointF(centreX, it.y) }
+    private fun boxFromBand(
+        band: TrunkBandMeasurement.Band,
+        frameW: Float,
+        frameH: Float,
+        confidence: Float,
+        id: String
+    ): DetectionBox {
+        val top = band.rows.first().y
+        val bottom = band.rows.last().y
+        val center = (band.left + band.right) * 0.5f
+        return DetectionBox(
+            id, ClassLabel.TREE_TRUNK, confidence,
+            RectF(band.rows.minOf { it.left }, top, band.rows.maxOf { it.right }, bottom),
+            0f,
+            band.rows.map { PointF(it.left, it.y) } + band.rows.asReversed().map { PointF(it.right, it.y) },
+            listOf(PointF(center, bottom), PointF(center, band.row)),
+            band.width, band.width * frameW, (bottom - top) * frameH,
+            measurementLeftNormalized = band.left,
+            measurementRightNormalized = band.right,
+            measurementRowNormalized = band.row
         )
-        trackedTrunk = smoothed
-        return smoothed
+    }
+
+    /** Readiness is temporal, but the measurement always uses this frame's
+     * actual edges. Missing frames immediately remove all capture evidence. */
+    private fun stabilizeTrunk(current: DetectionBox?, nowMs: Long): DetectionBox? {
+        val band = current?.let {
+            TrunkBandMeasurement.Band(it.measurementLeftNormalized, it.measurementRightNormalized,
+                it.measurementRowNormalized, emptyList())
+        }
+        val count = frameStability.update(band, nowMs)
+        return current?.copy(stableFrameCount = count, fresh = true)
     }
 
     private fun smoothArray(arr: FloatArray, radius: Int): FloatArray {
