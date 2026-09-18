@@ -49,3 +49,8 @@ firmware/treepod-esp32/.pio/
 firmware/bin/
 firmware/verified-*.jpg
 firmware/current-camera-*.jpg
+
+# Model weights and scratch files
+*.pt
+weights/
+original_user_codes.txt

@@ -194,7 +194,7 @@ class DbhViewModel(
                     timestampMs = previous?.timestampMs ?: capturedAtMs.takeIf { it > 0 } ?: System.currentTimeMillis(),
                     calibrationId = calibration,
                     firmwareVersion = previous?.firmwareVersion ?: firmwareVersion,
-                    modelVersion = "V1.1-CV-Edge",
+                    modelVersion = "V1.2-YOLO11S-URBAN-EDGE",
                     rangeM = r.rangeM,
                     rangeQuality = 1f,
                     pitchDeg = r.pitchDeg,

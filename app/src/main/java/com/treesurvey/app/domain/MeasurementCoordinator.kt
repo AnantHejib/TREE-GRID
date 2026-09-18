@@ -144,6 +144,9 @@ class MeasurementCoordinator(
 
         connectionManager.setProcessing()
         val calibration = calibrationRepo.get()
+        val usesEstimatedOptics = calibration.calibrationId.contains("NOMINAL", ignoreCase = true) ||
+            calibration.calibrationId.contains("ESTIMATE", ignoreCase = true) ||
+            calibration.calibrationId.startsWith("DEMO", ignoreCase = true)
         val rangeStdM = 0.008f + (1f - telemetry.rangeQuality.coerceIn(0f, 1f)) * 0.05f
         // For manual centering on the ESP32 camera, null allows natural boresight optical centering without artificial width constraints
         val result = dbhProcessor.process(
@@ -152,6 +155,7 @@ class MeasurementCoordinator(
             calibration = calibration,
             measurementId = measurementId,
             trunkHintNormalized = trunkHintNormalized,
+            additionalQualityFlags = if (usesEstimatedOptics) 0x08 else 0,
             rangeStdM = rangeStdM,
             pitchDeg = telemetry.pitchDeg,
             rollDeg = telemetry.rollDeg,

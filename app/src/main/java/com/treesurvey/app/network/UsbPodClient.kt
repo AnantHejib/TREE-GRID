@@ -302,19 +302,94 @@ class UsbPodClient(private val context: Context) : PodClient {
     }
 
     private suspend fun performHandshake(): PodHandshake = withContext(Dispatchers.IO) {
+        val fallback = performHandshakeLegacy()
+        val conn = usbConnection ?: return@withContext fallback
+        val epIn = endpointIn ?: return@withContext fallback
+        val isFtdi = usbDevice?.vendorId == 0x0403
+        val buffer = ByteArray(2048)
+        val lines = StringBuilder()
+        val command = JSONObject().put("cmd", "handshake").toString()
+        var parsed: PodHandshake? = null
+
+        delay(1_500)
+        for (attempt in 0 until 3) {
+            writeString("\n$command\n")
+            val deadline = System.currentTimeMillis() + 1_200L
+            while (System.currentTimeMillis() < deadline && parsed == null) {
+                val count = conn.bulkTransfer(epIn, buffer, buffer.size, 120)
+                if (count <= 0) continue
+                val offset = if (isFtdi && count > 2) 2 else 0
+                lines.append(String(buffer, offset, count - offset, StandardCharsets.ISO_8859_1))
+                while (lines.contains("\n")) {
+                    val newline = lines.indexOf("\n")
+                    val line = lines.substring(0, newline).trim()
+                    lines.delete(0, newline + 1)
+                    val start = line.indexOf('{')
+                    val end = line.lastIndexOf('}')
+                    if (start < 0 || end <= start) continue
+                    try {
+                        val json = JSONObject(line.substring(start, end + 1))
+                        if (json.has("serial") && json.has("firmware")) {
+                            parsed = parseUsbHandshake(json, fallback)
+                            break
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            if (parsed != null) break
+        }
+        parsed ?: fallback.also {
+            Log.w(TAG, "USB handshake response was not received; nominal camera calibration is active")
+        }
+    }
+
+    private fun parseUsbHandshake(json: JSONObject, fallback: PodHandshake): PodHandshake {
+        val cal = json.optJSONObject("calibration") ?: JSONObject()
+        val battery = json.optInt("battery_pct", fallback.batteryPercent)
+        return fallback.copy(
+            deviceSerial = json.optString("serial", fallback.deviceSerial),
+            firmwareVersion = json.optString("firmware", fallback.firmwareVersion),
+            cameraAvailable = json.optBoolean("camera_ok", fallback.cameraAvailable),
+            rangefinderAvailable = json.optBoolean("range_ok", fallback.rangefinderAvailable),
+            imuAvailable = json.optBoolean("imu_ok", fallback.imuAvailable),
+            batteryPercent = battery,
+            batteryCritical = battery < 10,
+            calibration = CalibrationData(
+                calibrationId = cal.optString("id", fallback.calibration.calibrationId),
+                imageWidthPx = cal.optInt("img_w", fallback.calibration.imageWidthPx),
+                imageHeightPx = cal.optInt("img_h", fallback.calibration.imageHeightPx),
+                fx = cal.optDouble("fx", fallback.calibration.fx.toDouble()).toFloat(),
+                fy = cal.optDouble("fy", fallback.calibration.fy.toDouble()).toFloat(),
+                cx = cal.optDouble("cx", fallback.calibration.cx.toDouble()).toFloat(),
+                cy = cal.optDouble("cy", fallback.calibration.cy.toDouble()).toFloat(),
+                k1 = cal.optDouble("k1", fallback.calibration.k1.toDouble()).toFloat(),
+                k2 = cal.optDouble("k2", fallback.calibration.k2.toDouble()).toFloat(),
+                p1 = cal.optDouble("p1", fallback.calibration.p1.toDouble()).toFloat(),
+                p2 = cal.optDouble("p2", fallback.calibration.p2.toDouble()).toFloat(),
+                laserBoresightX = cal.optDouble("laser_x", fallback.calibration.laserBoresightX.toDouble()).toFloat(),
+                laserBoresightY = cal.optDouble("laser_y", fallback.calibration.laserBoresightY.toDouble()).toFloat(),
+                imuToLaserOffsetDeg = cal.optDouble(
+                    "imu_laser_offset_deg", fallback.calibration.imuToLaserOffsetDeg.toDouble()
+                ).toFloat()
+            )
+        )
+    }
+
+    private suspend fun performHandshakeLegacy(): PodHandshake = withContext(Dispatchers.IO) {
         // Send wake-up / handshake command over USB
         writeString("\n{\"cmd\":\"handshake\"}\n")
         delay(150)
 
         PodHandshake(
             deviceSerial = "Treepod_V3_USB",
-            firmwareVersion = "3.0.0",
+            firmwareVersion = "3.1.0",
             ssid = "USB-OTG",
             cameraAvailable = true,
             rangefinderAvailable = true,
             imuAvailable = true,
             calibration = CalibrationData(
-                calibrationId = "TREEPOD_V3_USB",
+                calibrationId = "TREEPOD_V3_NOMINAL_640",
                 imageWidthPx = 640,
                 imageHeightPx = 480,
                 fx = 600.0f,

@@ -19,9 +19,10 @@ from evaluate_boundaries import evaluate
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--data", type=Path, default=Path(__file__).with_name("dataset.yaml"))
-    parser.add_argument("--epochs", type=int, default=250)
-    parser.add_argument("--imgsz", type=int, default=768)
+    parser.add_argument("--data", type=Path, default=Path(__file__).with_name("urban_street.yaml"))
+    parser.add_argument("--model", default="yolo11s-seg.pt")
+    parser.add_argument("--epochs", type=int, default=100)
+    parser.add_argument("--imgsz", type=int, default=640)
     parser.add_argument("--batch", type=int, default=4)
     parser.add_argument("--device", default="0")
     parser.add_argument("--workers", type=int, default=2)
@@ -32,6 +33,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-dbh-mae-cm", type=float, default=1.5)
     parser.add_argument("--max-dbh-p95-cm", type=float, default=3.0)
     parser.add_argument("--measurements", type=Path, help="Held-out CSV with image_id,distance_m,focal_length_px,dbh_cm")
+    parser.add_argument(
+        "--allow-unmeasured-export",
+        action="store_true",
+        help="Export a boundary-validated segmentation model without claiming absolute DBH validation",
+    )
     parser.add_argument("--min-train-images", type=int, default=100)
     parser.add_argument("--allow-small-dataset", action="store_true", help="Development only; never deploy these weights")
     parser.add_argument(
@@ -47,6 +53,12 @@ def main() -> None:
     dataset_config = yaml.safe_load(args.data.read_text(encoding="utf-8"))
     configured_root = Path(dataset_config["path"])
     dataset_root = configured_root if configured_root.is_absolute() else args.data.resolve().parent / configured_root
+    dataset_root = dataset_root.resolve()
+    runtime_data = dict(dataset_config)
+    runtime_data["path"] = dataset_root.as_posix()
+    runtime_yaml = Path(__file__).with_name(".ultralytics") / "urban_street.runtime.yaml"
+    runtime_yaml.parent.mkdir(parents=True, exist_ok=True)
+    runtime_yaml.write_text(yaml.safe_dump(runtime_data, sort_keys=False), encoding="utf-8")
     train_image_dir = dataset_root / "images" / "train"
     train_count = sum(1 for path in train_image_dir.iterdir() if path.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"})
     if train_count < args.min_train_images and not args.allow_small_dataset:
@@ -54,9 +66,9 @@ def main() -> None:
             f"Only {train_count} training images found; at least {args.min_train_images} camera-specific images are required. "
             "Collect labelled field data or pass --allow-small-dataset for a non-deployable pipeline check."
         )
-    model = YOLO("yolo11s-seg.pt")
+    model = YOLO(args.model)
     train_result = model.train(
-        data=str(args.data),
+        data=str(runtime_yaml),
         epochs=args.epochs,
         imgsz=args.imgsz,
         batch=args.batch,
@@ -75,7 +87,7 @@ def main() -> None:
         weight_decay=0.0005,
         warmup_epochs=5,
         cos_lr=True,
-        close_mosaic=30,
+        close_mosaic=max(10, min(30, args.epochs // 5)),
         degrees=6.0,
         translate=0.10,
         scale=0.40,
@@ -96,7 +108,7 @@ def main() -> None:
 
     best_weights = Path(train_result.save_dir) / "weights" / "best.pt"
     trained = YOLO(str(best_weights))
-    validation = trained.val(data=str(args.data), imgsz=args.imgsz, device=args.device, split="test")
+    validation = trained.val(data=str(runtime_yaml), imgsz=args.imgsz, device=args.device, split="test")
     mask_map50 = float(validation.seg.map50)
     boundary_metrics = evaluate(
         best_weights, dataset_root, "test", args.imgsz, args.device, args.measurements
@@ -118,7 +130,7 @@ def main() -> None:
             "centre width error "
             f"{boundary_metrics['median_centre_width_error']:.3f} > {args.max_width_error:.3f}"
         )
-    if args.measurements is None:
+    if args.measurements is None and not args.allow_unmeasured_export:
         failures.append("tape-measured camera/distance metadata CSV was not provided")
     elif boundary_metrics.get("dbh_mae_cm", float("inf")) > args.max_dbh_mae_cm:
         failures.append(

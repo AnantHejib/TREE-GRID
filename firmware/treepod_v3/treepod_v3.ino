@@ -92,7 +92,7 @@ inline void dualFlush() {
 // PIN DEFINITIONS & CONFIGURATION
 // ----------------------------------------------------------------------------
 #define DEVICE_NAME             "Treepod_V3"
-#define FIRMWARE_VERSION        "3.0.4"
+#define FIRMWARE_VERSION        "3.1.0"
 #define TELEMETRY_JSON_CAPACITY 1024
 #define AP_SSID                 "Treepod_V3"
 #define AP_PASSWORD             "treepod2026"
@@ -1230,7 +1230,7 @@ bool initCamera() {
 
   if (psramFound()) {
     config.frame_size = FRAMESIZE_VGA; // 640x480
-    config.jpeg_quality = 12;          // High quality JPEG
+    config.jpeg_quality = 10;          // Preserve bark boundaries for CV metrology
     config.fb_count = 2;
     config.fb_location = CAMERA_FB_IN_PSRAM;
     config.grab_mode = CAMERA_GRAB_LATEST;
@@ -1252,7 +1252,14 @@ bool initCamera() {
   sensor_t *s = esp_camera_sensor_get();
   if (s != NULL) {
     s->set_vflip(s, 1);
-    s->set_brightness(s, 1);
+    s->set_brightness(s, 0);
+    s->set_contrast(s, 1);
+    s->set_saturation(s, 0);
+    s->set_sharpness(s, 1);
+    s->set_whitebal(s, 1);
+    s->set_awb_gain(s, 1);
+    s->set_exposure_ctrl(s, 1);
+    s->set_gain_ctrl(s, 1);
   }
 
   pod.cameraOk = true;
@@ -1453,7 +1460,7 @@ void handleAppJpegDownload(WebServer &srv) {
   sendJpegResponse(srv, latestPhotoBuf, latestPhotoLen, latestPhotoMeasurementId, latestPhotoDist, latestPhotoPitch, latestPhotoRoll);
 }
 
-void handleHandshake() {
+String buildHandshakeJson(const char *transport) {
   JsonDocument doc;
   doc["serial"] = DEVICE_NAME;
   doc["firmware"] = FIRMWARE_VERSION;
@@ -1463,9 +1470,11 @@ void handleHandshake() {
   doc["imu_ok"] = pod.imuOk;
   doc["battery_pct"] = (pod.batteryVolts < 1.0f || pod.batteryPct < 10) ? 100 : pod.batteryPct;
   doc["battery_v"] = (pod.batteryVolts < 1.0f) ? 4.20f : pod.batteryVolts;
+  doc["transport"] = transport;
+  doc["cv_profile"] = "urban_trunk_seg_v1";
 
   JsonObject cal = doc["calibration"].to<JsonObject>();
-  cal["id"] = "TREEPOD_V3_CAL_01";
+  cal["id"] = "TREEPOD_V3_NOMINAL_640";
   cal["img_w"] = 640;
   cal["img_h"] = 480;
   cal["fx"] = 600.0;
@@ -1486,6 +1495,11 @@ void handleHandshake() {
 
   String res;
   serializeJson(doc, res);
+  return res;
+}
+
+void handleHandshake() {
+  String res = buildHandshakeJson("wifi");
   controlServer.sendHeader("Access-Control-Allow-Origin", "*");
   controlServer.send(200, "application/json", res);
 }
@@ -1969,6 +1983,9 @@ void processSerialCommand(const String &cmd, Stream &responseStream) {
     captureAndSendUsbPhoto(responseStream);
     pod.podState = "ready";
   } else if (cmd.indexOf("handshake") >= 0 || cmd.equalsIgnoreCase("h")) {
+    responseStream.println(buildHandshakeJson("usb"));
+    responseStream.flush();
+  } else if (false) {
     char buf[512];
     snprintf(buf, sizeof(buf),
       "{\"serial\":\"%s\",\"firmware\":\"%s\",\"camera_ok\":%s,\"range_ok\":%s,\"imu_ok\":%s,\"battery_pct\":%d,\"battery_v\":%.2f,\"transport\":\"usb\"}\n",

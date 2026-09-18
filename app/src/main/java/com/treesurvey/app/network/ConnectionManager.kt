@@ -2,6 +2,7 @@ package com.treesurvey.app.network
 
 import android.content.Context
 import android.util.Log
+import com.treesurvey.app.domain.CalibrationRepository
 import com.treesurvey.app.domain.model.AppState
 import com.treesurvey.app.network.model.PodHandshake
 import kotlinx.coroutines.*
@@ -77,6 +78,7 @@ class ConnectionManager(private val context: Context) {
             podClient = client
 
             val handshake = client.connect("TREEPOD-USB")
+            CalibrationRepository.instance.update(handshake.calibration)
             _handshake.value = handshake
             _appState.value = AppState.READY
 
@@ -121,6 +123,7 @@ class ConnectionManager(private val context: Context) {
             podClient = client
 
             val handshake = client.connect(ssid ?: "TREEPOD-DEMO")
+            CalibrationRepository.instance.update(handshake.calibration)
             _handshake.value = handshake
 
             _appState.value = AppState.CHECKING
@@ -204,6 +207,7 @@ class ConnectionManager(private val context: Context) {
         podClient?.disconnect()
         podClient = null
         _handshake.value = null
+        CalibrationRepository.instance.clear()
         _appState.value = AppState.DISCONNECTED
         telemetryStore.clear()
     }

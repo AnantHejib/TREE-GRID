@@ -501,6 +501,21 @@ class DbhProcessor(private val context: Context) {
 
         val expectedLeftLocal = expectedLeftPx?.minus(roi.left)
         val expectedRightLocal = expectedRightPx?.minus(roi.left)
+        val expectedCenterNormalized = if (expectedLeftLocal != null && expectedRightLocal != null) {
+            ((expectedLeftLocal + expectedRightLocal) * 0.5f / roiW).coerceIn(0f, 1f)
+        } else 0.5f
+        val maskBand = mask?.let {
+            TrunkMaskAnalyzer.analyzeBand(
+                mask = it,
+                width = modelInputSize,
+                height = modelInputSize,
+                centerYNormalized = ((centerY - roi.top).toFloat() / roiH).coerceIn(0f, 1f),
+                halfBandNormalized = (DBH_BAND_HALF_HEIGHT.toFloat() / roiH).coerceIn(0.03f, 0.25f),
+                expectedCenterNormalized = expectedCenterNormalized
+            )
+        }
+        val maskLeftLocal = maskBand?.leftNormalized?.times(roiW)?.roundToInt()
+        val maskRightLocal = maskBand?.rightNormalized?.times(roiW)?.roundToInt()
         val hsvEvidence = if (expectedLeftLocal != null && expectedRightLocal != null) {
             HsvTrunkRefiner.buildEvidence(
                 roiPixels, roiW, roiH,
@@ -514,7 +529,7 @@ class DbhProcessor(private val context: Context) {
             Log.d(TAG, "Adaptive trunk HSV: H=${it.hueDeg.toInt()} S=${String.format(Locale.US, "%.2f", it.saturation)} " +
                 "V=${String.format(Locale.US, "%.2f", it.value)} reliability=${String.format(Locale.US, "%.2f", it.reliability)}")
         }
-        if (expectedLeftLocal != null && expectedRightLocal != null &&
+        if (maskBand == null && expectedLeftLocal != null && expectedRightLocal != null &&
             (hsvEvidence == null || hsvEvidence.profile.reliability < 0.42f)) {
             Log.w(TAG, "HSV trunk profile is not reliable enough for measurement")
             return RefinedEdgesResult(-1, -1, 0, 0f, 0f, "HSV trunk profile is not reliable enough for measurement")
@@ -539,9 +554,11 @@ class DbhProcessor(private val context: Context) {
         }
         // Detector geometry anchors the search; HSV can correct it without being
         // allowed to jump to a similarly-coloured background object.
-        val fusedLeftLocal = hsvBounds?.left
+        val fusedLeftLocal = maskLeftLocal
+            ?: hsvBounds?.left
             ?: expectedLeftLocal
-        val fusedRightLocal = hsvBounds?.right
+        val fusedRightLocal = maskRightLocal
+            ?: hsvBounds?.right
             ?: expectedRightLocal
 
         val leftEdges  = mutableListOf<Int>()
@@ -549,8 +566,8 @@ class DbhProcessor(private val context: Context) {
         val rowWidths  = mutableListOf<Float>()
         val validRows = mutableListOf<Int>()
         val expectedWidthPx = if (
-            expectedLeftPx != null && expectedRightPx != null && expectedRightPx > expectedLeftPx
-        ) (expectedRightPx - expectedLeftPx).toFloat() else null
+            fusedLeftLocal != null && fusedRightLocal != null && fusedRightLocal > fusedLeftLocal
+        ) (fusedRightLocal - fusedLeftLocal).toFloat() else null
 
         for (row in bandRows) {
             val roiRow = row - roi.top
@@ -725,15 +742,20 @@ class DbhProcessor(private val context: Context) {
         val rowOffset = roiRow * roiW
 
         // Get mask-guided search bounds (in ROI-local columns)
-        val (maskL, maskR) = if (mask != null) {
-            maskBoundsForRowLocal(mask, roi, roiRow)
-        } else Pair(0, roiW - 1)
+        val rawMaskBounds = if (mask != null) {
+            maskBoundsForRowLocal(mask, roi, roiRow, expectedLeftLocal, expectedRightLocal)
+        } else null
+        val maskMargin = rawMaskBounds?.let { maxOf(2, ((it.second - it.first) * 0.08f).roundToInt()) } ?: 0
+        val maskL = rawMaskBounds?.first?.minus(maskMargin)?.coerceAtLeast(0) ?: 0
+        val maskR = rawMaskBounds?.second?.plus(maskMargin)?.coerceAtMost(roiW - 1) ?: (roiW - 1)
 
         val half = roiW / 2
         val expectedWidth = if (
             expectedLeftLocal != null && expectedRightLocal != null && expectedRightLocal > expectedLeftLocal
         ) expectedRightLocal - expectedLeftLocal else null
-        val searchRadius = expectedWidth?.let { (it * 0.22f).toInt().coerceAtLeast(8) }
+        val searchRadius = expectedWidth?.let {
+            (it * if (mask != null) 0.10f else 0.22f).roundToInt().coerceAtLeast(if (mask != null) 4 else 8)
+        }
 
         // Search near the detector/mask boundaries rather than selecting bark
         // texture or a background edge anywhere in the half-frame.
@@ -764,6 +786,8 @@ class DbhProcessor(private val context: Context) {
             if (score > maxG) { maxG = score; rightEdge = x }
         }
 
+        if (leftEdge < 0 && rawMaskBounds != null) leftEdge = rawMaskBounds.first
+        if (rightEdge < 0 && rawMaskBounds != null) rightEdge = rawMaskBounds.second
         return Pair(leftEdge, rightEdge)
     }
 
@@ -785,21 +809,23 @@ class DbhProcessor(private val context: Context) {
     }
 
     // Convert mask column indices to ROI-local column range
-    private fun maskBoundsForRowLocal(mask: FloatArray, roi: Rect, roiRow: Int): Pair<Int, Int> {
+    private fun maskBoundsForRowLocal(
+        mask: FloatArray,
+        roi: Rect,
+        roiRow: Int,
+        expectedLeftLocal: Int?,
+        expectedRightLocal: Int?
+    ): Pair<Int, Int>? {
         val maskRow = (roiRow.toFloat() / roi.height() * modelInputSize).toInt()
             .coerceIn(0, modelInputSize - 1)
-        var first = -1; var last = -1
-        for (col in 0 until modelInputSize) {
-            if (mask[maskRow * modelInputSize + col] > 0.5f) {
-                if (first < 0) first = col; last = col
-            }
-        }
-        if (first < 0) return Pair(0, roi.width() - 1)
-        val margin = (roi.width() * 0.1f).toInt()
-        val left  = (first.toFloat() / modelInputSize * roi.width()).toInt()
-            .minus(margin).coerceAtLeast(0)
-        val right = (last.toFloat()  / modelInputSize * roi.width()).toInt()
-            .plus(margin).coerceAtMost(roi.width() - 1)
+        val expectedCenter = if (expectedLeftLocal != null && expectedRightLocal != null) {
+            ((expectedLeftLocal + expectedRightLocal) * 0.5f / roi.width()).coerceIn(0f, 1f)
+        } else 0.5f
+        val bounds = TrunkMaskAnalyzer.rowBounds(
+            mask, modelInputSize, modelInputSize, maskRow, expectedCenter
+        ) ?: return null
+        val left = (bounds.left / modelInputSize * roi.width()).roundToInt().coerceIn(0, roi.width() - 2)
+        val right = (bounds.right / modelInputSize * roi.width()).roundToInt().coerceIn(left + 1, roi.width() - 1)
         return Pair(left, right)
     }
 

@@ -1,0 +1,7 @@
+path: source_full/all_datas
+train: images/train
+val: images/val
+test: images/test
+
+names:
+  0: trunk

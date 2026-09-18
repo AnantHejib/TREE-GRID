@@ -93,21 +93,51 @@ class Yolo11SegModel private constructor(private val interpreter: Interpreter) {
         val quant = inputTensor.quantizationParams()
 
         if (inputNchw) {
-            for (channel in 0..2) {
-                for (pixel in pixels) {
-                    val value = when (channel) {
-                        0 -> Color.red(pixel)
-                        1 -> Color.green(pixel)
-                        else -> Color.blue(pixel)
-                    } / 255f
-                    putValue(buffer, value, type, quant.scale, quant.zeroPoint)
+            if (type == DataType.FLOAT32) {
+                val total = pixels.size
+                val rFloats = FloatArray(total)
+                val gFloats = FloatArray(total)
+                val bFloats = FloatArray(total)
+                for (i in 0 until total) {
+                    val p = pixels[i]
+                    rFloats[i] = ((p shr 16) and 0xFF) / 255f
+                    gFloats[i] = ((p shr 8) and 0xFF) / 255f
+                    bFloats[i] = (p and 0xFF) / 255f
+                }
+                val fb = buffer.asFloatBuffer()
+                fb.put(rFloats)
+                fb.put(gFloats)
+                fb.put(bFloats)
+            } else {
+                for (channel in 0..2) {
+                    for (pixel in pixels) {
+                        val value = when (channel) {
+                            0 -> Color.red(pixel)
+                            1 -> Color.green(pixel)
+                            else -> Color.blue(pixel)
+                        } / 255f
+                        putValue(buffer, value, type, quant.scale, quant.zeroPoint)
+                    }
                 }
             }
         } else {
-            for (pixel in pixels) {
-                putValue(buffer, Color.red(pixel) / 255f, type, quant.scale, quant.zeroPoint)
-                putValue(buffer, Color.green(pixel) / 255f, type, quant.scale, quant.zeroPoint)
-                putValue(buffer, Color.blue(pixel) / 255f, type, quant.scale, quant.zeroPoint)
+            if (type == DataType.FLOAT32) {
+                val total = pixels.size
+                val rgbFloats = FloatArray(total * 3)
+                var idx = 0
+                for (i in 0 until total) {
+                    val p = pixels[i]
+                    rgbFloats[idx++] = ((p shr 16) and 0xFF) / 255f
+                    rgbFloats[idx++] = ((p shr 8) and 0xFF) / 255f
+                    rgbFloats[idx++] = (p and 0xFF) / 255f
+                }
+                buffer.asFloatBuffer().put(rgbFloats)
+            } else {
+                for (pixel in pixels) {
+                    putValue(buffer, Color.red(pixel) / 255f, type, quant.scale, quant.zeroPoint)
+                    putValue(buffer, Color.green(pixel) / 255f, type, quant.scale, quant.zeroPoint)
+                    putValue(buffer, Color.blue(pixel) / 255f, type, quant.scale, quant.zeroPoint)
+                }
             }
         }
         return buffer.apply { rewind() }
@@ -175,38 +205,64 @@ class Yolo11SegModel private constructor(private val interpreter: Interpreter) {
             prototypes[(y * protoWidth + x) * maskDim + channel]
         }
 
-        return FloatArray(inputSize * inputSize) { index ->
-            val x = index % inputSize
-            val y = index / inputSize
-            val nx = x.toFloat() / inputSize
-            val ny = y.toFloat() / inputSize
-            if (nx !in left..right || ny !in top..bottom) {
-                0f
-            } else {
-                val px = (nx * protoWidth).toInt().coerceIn(0, protoWidth - 1)
-                val py = (ny * protoHeight).toInt().coerceIn(0, protoHeight - 1)
+        // Precompute prototype mask (160x160 = 25,600 values instead of 409,600 dot products)
+        val protoMask = FloatArray(protoHeight * protoWidth)
+        for (py in 0 until protoHeight) {
+            val pyOffset = py * protoWidth
+            for (px in 0 until protoWidth) {
                 var logit = 0f
                 for (channel in 0 until maskDim) {
                     logit += coefficients[channel] * prototypeValue(channel, py, px)
                 }
-                1f / (1f + exp(-logit))
+                protoMask[pyOffset + px] = 1f / (1f + exp(-logit))
             }
         }
+
+        // Project and crop to bounding box on the 640x640 output mask
+        val outMask = FloatArray(inputSize * inputSize)
+        val startX = (left * inputSize).toInt().coerceIn(0, inputSize - 1)
+        val endX = (right * inputSize).toInt().coerceIn(startX, inputSize - 1)
+        val startY = (top * inputSize).toInt().coerceIn(0, inputSize - 1)
+        val endY = (bottom * inputSize).toInt().coerceIn(startY, inputSize - 1)
+
+        for (y in startY..endY) {
+            val py = ((y.toFloat() / inputSize) * protoHeight).toInt().coerceIn(0, protoHeight - 1)
+            val rowOffset = y * inputSize
+            val protoRowOffset = py * protoWidth
+            for (x in startX..endX) {
+                val px = ((x.toFloat() / inputSize) * protoWidth).toInt().coerceIn(0, protoWidth - 1)
+                outMask[rowOffset + x] = protoMask[protoRowOffset + px]
+            }
+        }
+        return outMask
     }
 
     fun close() = interpreter.close()
 
     companion object {
         fun load(context: Context): Yolo11SegModel? {
-            if (context.assets.list("")?.contains(YOLO11_SEG_ASSET) != true) return null
             return try {
                 val modelFile = File(context.filesDir, YOLO11_SEG_ASSET)
-                context.assets.open(YOLO11_SEG_ASSET).use { input ->
-                    FileOutputStream(modelFile).use { output -> input.copyTo(output) }
+                var needsCopy = !modelFile.exists()
+                if (!needsCopy) {
+                    try {
+                        val afd = context.assets.openFd(YOLO11_SEG_ASSET)
+                        if (modelFile.length() != afd.length) {
+                            needsCopy = true
+                        }
+                        afd.close()
+                    } catch (_: Exception) {
+                    }
                 }
-                Yolo11SegModel(
-                    Interpreter(modelFile, Interpreter.Options().apply { numThreads = 4 })
-                )
+                if (needsCopy) {
+                    context.assets.open(YOLO11_SEG_ASSET).use { input ->
+                        FileOutputStream(modelFile).use { output -> input.copyTo(output) }
+                    }
+                }
+                val options = Interpreter.Options().apply {
+                    numThreads = 4
+                }
+                Yolo11SegModel(Interpreter(modelFile, options))
             } catch (e: Exception) {
                 Log.w(YOLO_TAG, "Unable to load $YOLO11_SEG_ASSET: ${e.message}")
                 null
@@ -240,9 +296,13 @@ private fun decodeTensor(
     count: Int
 ): FloatArray {
     buffer.rewind()
+    if (type == DataType.FLOAT32) {
+        val array = FloatArray(count)
+        buffer.asFloatBuffer().get(array)
+        return array
+    }
     return FloatArray(count) {
         when (type) {
-            DataType.FLOAT32 -> buffer.float
             DataType.UINT8 -> ((buffer.get().toInt() and 0xFF) - zeroPoint) * scale
             DataType.INT8 -> (buffer.get().toInt() - zeroPoint) * scale
             else -> error("Unsupported tensor type $type")
