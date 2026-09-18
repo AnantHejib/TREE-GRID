@@ -73,6 +73,7 @@ class Yolo11SegModel private constructor(private val interpreter: Interpreter) {
                 detectionShape = interpreter.getOutputTensor(detectionIndex).shape(),
                 prototypes = decoded.getValue(prototypeIndex),
                 prototypeShape = interpreter.getOutputTensor(prototypeIndex).shape(),
+                inputSize = inputSize,
                 confidenceThreshold = confidenceThreshold
             )
         } catch (e: Exception) {
@@ -143,103 +144,103 @@ class Yolo11SegModel private constructor(private val interpreter: Interpreter) {
         return buffer.apply { rewind() }
     }
 
-    private fun reconstructBestMask(
-        detection: FloatArray,
-        detectionShape: IntArray,
-        prototypes: FloatArray,
-        prototypeShape: IntArray,
-        confidenceThreshold: Float
-    ): FloatArray? {
-        val detectionDims = detectionShape.drop(1)
-        val protoDims = prototypeShape.drop(1)
-        val maskDim = protoDims.firstOrNull { dim -> detectionDims.any { it == 5 + dim } }
-            ?: return null
-        val channelsFirst = detectionDims[0] == 5 + maskDim
-        val channels = if (channelsFirst) detectionDims[0] else detectionDims[1]
-        val predictionCount = if (channelsFirst) detectionDims[1] else detectionDims[0]
-        if (channels != 5 + maskDim) return null // one class: xywh + score + mask coefficients
-
-        fun predictionValue(prediction: Int, channel: Int): Float = if (channelsFirst) {
-            detection[channel * predictionCount + prediction]
-        } else {
-            detection[prediction * channels + channel]
-        }
-
-        var bestPrediction = -1
-        var bestRank = Float.NEGATIVE_INFINITY
-        for (prediction in 0 until predictionCount) {
-            val score = predictionValue(prediction, 4)
-            if (score < confidenceThreshold) continue
-            val rawCenterX = predictionValue(prediction, 0)
-            val normalizedCenterX = if (rawCenterX > 2f) rawCenterX / inputSize else rawCenterX
-            val rank = score - kotlin.math.abs(normalizedCenterX - 0.5f) * 0.20f
-            if (rank > bestRank) {
-                bestRank = rank
-                bestPrediction = prediction
-            }
-        }
-        if (bestPrediction < 0) return null
-
-        fun normalized(channel: Int): Float {
-            val value = predictionValue(bestPrediction, channel)
-            return if (value > 2f) value / inputSize else value
-        }
-        val centerX = normalized(0)
-        val centerY = normalized(1)
-        val width = normalized(2)
-        val height = normalized(3)
-        val left = (centerX - width / 2f).coerceIn(0f, 1f)
-        val right = (centerX + width / 2f).coerceIn(0f, 1f)
-        val top = (centerY - height / 2f).coerceIn(0f, 1f)
-        val bottom = (centerY + height / 2f).coerceIn(0f, 1f)
-        val coefficients = FloatArray(maskDim) { index ->
-            predictionValue(bestPrediction, 5 + index)
-        }
-
-        val protoChannelsFirst = protoDims[0] == maskDim
-        val protoHeight = if (protoChannelsFirst) protoDims[1] else protoDims[0]
-        val protoWidth = if (protoChannelsFirst) protoDims[2] else protoDims[1]
-        fun prototypeValue(channel: Int, y: Int, x: Int): Float = if (protoChannelsFirst) {
-            prototypes[(channel * protoHeight + y) * protoWidth + x]
-        } else {
-            prototypes[(y * protoWidth + x) * maskDim + channel]
-        }
-
-        // Precompute prototype mask (160x160 = 25,600 values instead of 409,600 dot products)
-        val protoMask = FloatArray(protoHeight * protoWidth)
-        for (py in 0 until protoHeight) {
-            val pyOffset = py * protoWidth
-            for (px in 0 until protoWidth) {
-                var logit = 0f
-                for (channel in 0 until maskDim) {
-                    logit += coefficients[channel] * prototypeValue(channel, py, px)
-                }
-                protoMask[pyOffset + px] = 1f / (1f + exp(-logit))
-            }
-        }
-
-        // Project and crop to bounding box on the 640x640 output mask
-        val outMask = FloatArray(inputSize * inputSize)
-        val startX = (left * inputSize).toInt().coerceIn(0, inputSize - 1)
-        val endX = (right * inputSize).toInt().coerceIn(startX, inputSize - 1)
-        val startY = (top * inputSize).toInt().coerceIn(0, inputSize - 1)
-        val endY = (bottom * inputSize).toInt().coerceIn(startY, inputSize - 1)
-
-        for (y in startY..endY) {
-            val py = ((y.toFloat() / inputSize) * protoHeight).toInt().coerceIn(0, protoHeight - 1)
-            val rowOffset = y * inputSize
-            val protoRowOffset = py * protoWidth
-            for (x in startX..endX) {
-                val px = ((x.toFloat() / inputSize) * protoWidth).toInt().coerceIn(0, protoWidth - 1)
-                outMask[rowOffset + x] = protoMask[protoRowOffset + px]
-            }
-        }
-        return outMask
-    }
-
     fun close() = interpreter.close()
 
     companion object {
+        internal fun reconstructBestMask(
+            detection: FloatArray,
+            detectionShape: IntArray,
+            prototypes: FloatArray,
+            prototypeShape: IntArray,
+            inputSize: Int,
+            confidenceThreshold: Float = 0.35f
+        ): FloatArray? {
+            val detectionDims = detectionShape.drop(1)
+            val protoDims = prototypeShape.drop(1)
+            val maskDim = protoDims.firstOrNull { dim -> detectionDims.any { it == 5 + dim } }
+                ?: return null
+            val channelsFirst = detectionDims[0] == 5 + maskDim
+            val channels = if (channelsFirst) detectionDims[0] else detectionDims[1]
+            val predictionCount = if (channelsFirst) detectionDims[1] else detectionDims[0]
+            if (channels != 5 + maskDim) return null // one class: xywh + score + mask coefficients
+
+            fun predictionValue(prediction: Int, channel: Int): Float = if (channelsFirst) {
+                detection[channel * predictionCount + prediction]
+            } else {
+                detection[prediction * channels + channel]
+            }
+
+            var bestPrediction = -1
+            var bestRank = Float.NEGATIVE_INFINITY
+            for (prediction in 0 until predictionCount) {
+                val score = predictionValue(prediction, 4)
+                if (score < confidenceThreshold) continue
+                val rawCenterX = predictionValue(prediction, 0)
+                val normalizedCenterX = if (rawCenterX > 2f) rawCenterX / inputSize else rawCenterX
+                val rank = score - kotlin.math.abs(normalizedCenterX - 0.5f) * 0.20f
+                if (rank > bestRank) {
+                    bestRank = rank
+                    bestPrediction = prediction
+                }
+            }
+            if (bestPrediction < 0) return null
+
+            fun normalized(channel: Int): Float {
+                val value = predictionValue(bestPrediction, channel)
+                return if (value > 2f) value / inputSize else value
+            }
+            val centerX = normalized(0)
+            val centerY = normalized(1)
+            val width = normalized(2)
+            val height = normalized(3)
+            val left = (centerX - width / 2f).coerceIn(0f, 1f)
+            val right = (centerX + width / 2f).coerceIn(0f, 1f)
+            val top = (centerY - height / 2f).coerceIn(0f, 1f)
+            val bottom = (centerY + height / 2f).coerceIn(0f, 1f)
+            val coefficients = FloatArray(maskDim) { index ->
+                predictionValue(bestPrediction, 5 + index)
+            }
+
+            val protoChannelsFirst = protoDims[0] == maskDim
+            val protoHeight = if (protoChannelsFirst) protoDims[1] else protoDims[0]
+            val protoWidth = if (protoChannelsFirst) protoDims[2] else protoDims[1]
+            fun prototypeValue(channel: Int, y: Int, x: Int): Float = if (protoChannelsFirst) {
+                prototypes[(channel * protoHeight + y) * protoWidth + x]
+            } else {
+                prototypes[(y * protoWidth + x) * maskDim + channel]
+            }
+
+            // Precompute prototype mask (160x160 = 25,600 values instead of 409,600 dot products)
+            val protoMask = FloatArray(protoHeight * protoWidth)
+            for (py in 0 until protoHeight) {
+                val pyOffset = py * protoWidth
+                for (px in 0 until protoWidth) {
+                    var logit = 0f
+                    for (channel in 0 until maskDim) {
+                        logit += coefficients[channel] * prototypeValue(channel, py, px)
+                    }
+                    protoMask[pyOffset + px] = 1f / (1f + exp(-logit))
+                }
+            }
+
+            // Project and crop to bounding box on the output mask
+            val outMask = FloatArray(inputSize * inputSize)
+            val startX = (left * inputSize).toInt().coerceIn(0, inputSize - 1)
+            val endX = (right * inputSize).toInt().coerceIn(startX, inputSize - 1)
+            val startY = (top * inputSize).toInt().coerceIn(0, inputSize - 1)
+            val endY = (bottom * inputSize).toInt().coerceIn(startY, inputSize - 1)
+
+            for (y in startY..endY) {
+                val py = ((y.toFloat() / inputSize) * protoHeight).toInt().coerceIn(0, protoHeight - 1)
+                val rowOffset = y * inputSize
+                val protoRowOffset = py * protoWidth
+                for (x in startX..endX) {
+                    val px = ((x.toFloat() / inputSize) * protoWidth).toInt().coerceIn(0, protoWidth - 1)
+                    outMask[rowOffset + x] = protoMask[protoRowOffset + px]
+                }
+            }
+            return outMask
+        }
         fun load(context: Context): Yolo11SegModel? {
             return try {
                 val modelFile = File(context.filesDir, YOLO11_SEG_ASSET)
