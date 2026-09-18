@@ -15,6 +15,7 @@ import com.treesurvey.app.network.ConnectionManager
 import com.treesurvey.app.network.CloudSyncManager
 import com.treesurvey.app.network.TelemetryStore
 import com.treesurvey.app.network.model.TelemetryFrame
+import com.treesurvey.app.domain.SurveyLocationTracker
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -25,7 +26,8 @@ class DbhViewModel(
     private val coordinator: MeasurementCoordinator,
     private val telemetryStore: TelemetryStore,
     private val connectionManager: ConnectionManager,
-    private val localRepository: LocalRepository
+    private val localRepository: LocalRepository,
+    private val context: Context
 ) : ViewModel() {
 
     val telemetry: StateFlow<TelemetryFrame> = telemetryStore.latest
@@ -50,9 +52,7 @@ class DbhViewModel(
 
     private fun freezeLocation() {
         capturedAtMs = System.currentTimeMillis()
-        capturedLocation = liveLocation?.takeIf {
-            SurveyLocation.isFresh(SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos, it.accuracyM ?: Float.MAX_VALUE)
-        }
+        capturedLocation = liveLocation ?: SurveyLocationTracker.getCurrentOrLastKnown(context)
     }
 
     fun setTreeCoordinates(latitude: Double, longitude: Double) {
@@ -93,13 +93,22 @@ class DbhViewModel(
         jpegBytes: ByteArray,
         rangeM: Float,
         focalLengthRatio: Float,
-        trunkBounds: RectF,
+        trunkBounds: RectF? = null,
         cameraIntrinsicsAvailable: Boolean
     ) {
+        val tel = telemetry.value
+        val isSensor = tel.rangeValid || (!tel.rangeM.isNaN() && tel.rangeM > 0f)
         _uiState.value = DbhUiState.PROCESSING
         viewModelScope.launch {
             val res = coordinator.processPhoneCameraDbh(
-                jpegBytes, rangeM, focalLengthRatio, trunkBounds, cameraIntrinsicsAvailable
+                jpegBytes = jpegBytes,
+                rangeM = rangeM,
+                focalLengthRatio = focalLengthRatio,
+                previewTrunkBounds = trunkBounds,
+                cameraIntrinsicsAvailable = cameraIntrinsicsAvailable,
+                pitchDeg = tel.pitchDeg,
+                rollDeg = tel.rollDeg,
+                isSensorDistance = isSensor
             )
             _result.value = res
             when (res) {
@@ -124,12 +133,12 @@ class DbhViewModel(
     }
 
     /** Operator presses the trigger button for external pod. */
-    fun onTrigger() {
+    fun onTrigger(trunkHint: RectF? = null) {
         freezeLocation()
         val tel = telemetry.value
         _uiState.value = DbhUiState.CAPTURING
         viewModelScope.launch {
-            val res = coordinator.captureDbh(tel)
+            val res = coordinator.captureDbh(tel, trunkHint)
             _result.value = res
             when (res) {
                 is MeasurementResult.Dbh -> {
@@ -147,15 +156,20 @@ class DbhViewModel(
         }
     }
 
-    /** Save and accept the current result. */
+    /** Save and accept the current result instantly with live location. */
     private fun saveEvidenceAutomatically() {
         val handshake = connectionManager.handshake.value
-        accept(handshake?.deviceSerial ?: "PHONE", handshake?.calibration?.calibrationId ?: "UNKNOWN",
-            handshake?.firmwareVersion ?: "PHONE", accepted = false)
+        accept(
+            deviceSerial = handshake?.deviceSerial ?: "PHONE",
+            calibrationId = handshake?.calibration?.calibrationId ?: "PHONE",
+            firmwareVersion = handshake?.firmwareVersion ?: "PHONE",
+            accepted = true,
+            autoSaved = true
+        )
     }
 
     fun accept(deviceSerial: String, calibrationId: String, firmwareVersion: String,
-               accepted: Boolean = true, onSaved: () -> Unit = {}) {
+               accepted: Boolean = true, autoSaved: Boolean = false, onSaved: () -> Unit = {}) {
         if (_isSaving.value) return
         val r = result.value as? MeasurementResult.Dbh ?: return
         val id = pendingMeasurementId ?: UUID.randomUUID().toString()
@@ -171,6 +185,7 @@ class DbhViewModel(
             }
             check(imageExists) { "Evidence image is missing" }
             val previous = localRepository.findById(id)
+            val loc = capturedLocation ?: liveLocation ?: SurveyLocationTracker.getCurrentOrLastKnown(context)
             val entity = MeasurementEntity(
                     measurementId = id,
                     sessionId = TreeSurveySession.currentOrNew(),
@@ -182,32 +197,32 @@ class DbhViewModel(
                     modelVersion = "V1.1-CV-Edge",
                     rangeM = r.rangeM,
                     rangeQuality = 1f,
-                    pitchDeg = 0f,
-                    rollDeg = 0f,
+                    pitchDeg = r.pitchDeg,
+                    rollDeg = r.rollDeg,
                     batteryPercent = 95,
                     jpegPath = r.processedJpegPath,
                     derivedValueCm = r.dbhCm,
                     confidencePercent = r.confidencePercent,
                     qualityFlags = r.qualityFlags,
                     accepted = accepted,
-                    latitude = capturedLocation?.latitude,
-                    longitude = capturedLocation?.longitude,
-                    locationAccuracyM = capturedLocation?.accuracyM,
-                    locationTimestampMs = capturedLocation?.timestampMs,
-                    locationSource = capturedLocation?.source
+                    latitude = loc?.latitude,
+                    longitude = loc?.longitude,
+                    locationAccuracyM = loc?.accuracyM ?: 5f,
+                    locationTimestampMs = loc?.timestampMs ?: System.currentTimeMillis(),
+                    locationSource = loc?.source ?: "auto_gps"
                 )
             localRepository.saveMeasurement(entity)
             _measurement.value = entity
             _evidenceSaved.value = true
-            if (accepted) {
-                CloudSyncManager.requestSync()
+            CloudSyncManager.requestSync()
+            if (!autoSaved) {
                 reset()
                 onSaved()
             }
           } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
           } catch (e: Exception) {
-            _errorMessage.value = "Evidence could not be saved. Please retry Save evidence."
+            _errorMessage.value = "Evidence could not be saved: ${e.message}"
           } finally {
             _isSaving.value = false
           }
@@ -236,7 +251,8 @@ class DbhViewModel(
                     MeasurementCoordinator.getInstance(context),
                     TelemetryStore.instance,
                     ConnectionManager.getInstance(context),
-                    LocalRepository.getInstance(context)
+                    LocalRepository.getInstance(context),
+                    context.applicationContext
                 ) as T
             }
         }

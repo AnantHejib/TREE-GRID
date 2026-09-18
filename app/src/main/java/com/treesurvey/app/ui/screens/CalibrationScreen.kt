@@ -49,6 +49,7 @@ fun CalibrationScreen(
     val rangeOffset by viewModel.rangeOffsetM.collectAsState()
     val telemetry by viewModel.telemetry.collectAsState()
     val savedSuccess by viewModel.savedSuccess.collectAsState()
+    val autoCalibratedSuccess by viewModel.autoCalibratedSuccess.collectAsState()
 
     val scrollState = rememberScrollState()
 
@@ -194,8 +195,11 @@ fun CalibrationScreen(
                         imuOffset = imuOffset,
                         currentPitch = telemetry.pitchDeg,
                         currentRoll = telemetry.rollDeg,
+                        currentYaw = telemetry.yawDeg,
+                        autoCalibratedSuccess = autoCalibratedSuccess,
                         onOffsetChange = { viewModel.updateImuOffset(it) },
-                        onZeroCurrent = { viewModel.zeroImuFromCurrent() }
+                        onAutoCalibrate = { viewModel.autoCalibrateStraight() },
+                        onResetSuccess = { viewModel.resetAutoCalibratedFlag() }
                     )
                 }
                 CalibrationStep.RANGEFINDER -> {
@@ -432,54 +436,332 @@ private fun LaserBoresightStep(
     }
 }
 
-// ── STEP 3: IMU Horizon Level ─────────────────────────────────────────────────
+// ── STEP 3: Auto-Calibration Straight Alignment Assistant ─────────────────────
 @Composable
 private fun ImuHorizonStep(
     imuOffset: Float,
     currentPitch: Float,
     currentRoll: Float,
+    currentYaw: Float,
+    autoCalibratedSuccess: Boolean,
     onOffsetChange: (Float) -> Unit,
-    onZeroCurrent: () -> Unit
+    onAutoCalibrate: () -> Unit,
+    onResetSuccess: () -> Unit
 ) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        // Spirit Bubble Level Canvas
+    val pitchError = currentPitch - imuOffset
+    val rollError = currentRoll
+
+    val isPitchLevel = kotlin.math.abs(pitchError) <= 1.2f
+    val isRollLevel = kotlin.math.abs(rollError) <= 1.2f
+    val isStraight = isPitchLevel && isRollLevel
+
+    var holdProgress by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(isStraight, autoCalibratedSuccess) {
+        if (autoCalibratedSuccess) {
+            holdProgress = 1.0f
+            return@LaunchedEffect
+        }
+        if (isStraight) {
+            val totalSteps = 30
+            val stepDelay = 50L // 30 * 50ms = 1500ms
+            for (i in 1..totalSteps) {
+                kotlinx.coroutines.delay(stepDelay)
+                holdProgress = i / totalSteps.toFloat()
+            }
+            onAutoCalibrate()
+        } else {
+            holdProgress = 0f
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        // ── 1. Interactive Flight-Director & Horizon HUD ──────────────────────
         Box(
             modifier = Modifier
-                .size(200.dp)
+                .size(220.dp)
                 .clip(CircleShape)
                 .background(BgSurface)
-                .border(2.dp, ForestTeal, CircleShape),
+                .border(
+                    width = if (isStraight) 3.dp else 2.dp,
+                    color = if (isStraight) SensorGreen else ForestTeal,
+                    shape = CircleShape
+                ),
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val center = Offset(size.width / 2f, size.height / 2f)
-                // Center target
-                drawCircle(color = OutlineBright, radius = 25f, center = center, style = Stroke(2f))
 
-                // Bubble position based on pitch/roll
-                val bx = center.x + (currentRoll * 3.5f).coerceIn(-70f, 70f)
-                val by = center.y + ((currentPitch - imuOffset) * 3.5f).coerceIn(-70f, 70f)
+                // Outer Compass Dial / Cardinal Ticks
+                drawCircle(color = OutlineBright, radius = 105f, center = center, style = Stroke(1.5f))
+                drawCircle(color = OutlineSoft, radius = 70f, center = center, style = Stroke(1f))
 
-                drawCircle(color = SensorGreen.copy(alpha = 0.8f), radius = 18f, center = Offset(bx, by))
-                drawCircle(color = Color.White, radius = 6f, center = Offset(bx, by))
+                // Central Target Bullseye Zone (+/- 1.2 deg tolerance)
+                drawCircle(
+                    color = if (isStraight) SensorGreen.copy(alpha = 0.25f) else OutlineBright.copy(alpha = 0.15f),
+                    radius = 28f,
+                    center = center
+                )
+                drawCircle(
+                    color = if (isStraight) SensorGreen else ForestTeal,
+                    radius = 28f,
+                    center = center,
+                    style = Stroke(2f)
+                )
+
+                // Rotating Artificial Horizon Bar
+                val rollRad = Math.toRadians((-rollError).toDouble())
+                val horizonYOffset = (pitchError * 3.5f).coerceIn(-65f, 65f)
+                val cosR = Math.cos(rollRad).toFloat()
+                val sinR = Math.sin(rollRad).toFloat()
+                val halfLen = 65f
+
+                val hStart = Offset(
+                    center.x - halfLen * cosR - horizonYOffset * sinR,
+                    center.y - halfLen * sinR + horizonYOffset * cosR
+                )
+                val hEnd = Offset(
+                    center.x + halfLen * cosR - horizonYOffset * sinR,
+                    center.y + halfLen * sinR + horizonYOffset * cosR
+                )
+                drawLine(
+                    color = if (isStraight) SensorGreen.copy(alpha = 0.8f) else SensorAmber.copy(alpha = 0.6f),
+                    start = hStart,
+                    end = hEnd,
+                    strokeWidth = 2.5f
+                )
+
+                // Central Fixed Crosshairs
+                drawLine(color = OutlineBright, start = Offset(center.x - 36f, center.y), end = Offset(center.x - 10f, center.y), strokeWidth = 2f)
+                drawLine(color = OutlineBright, start = Offset(center.x + 10f, center.y), end = Offset(center.x + 36f, center.y), strokeWidth = 2f)
+                drawLine(color = OutlineBright, start = Offset(center.x, center.y - 36f), end = Offset(center.x, center.y - 10f), strokeWidth = 2f)
+                drawLine(color = OutlineBright, start = Offset(center.x, center.y + 10f), end = Offset(center.x, center.y + 36f), strokeWidth = 2f)
+
+                // Dynamic Attitude Reticle
+                val bx = center.x + (rollError * 3.5f).coerceIn(-75f, 75f)
+                val by = center.y + (pitchError * 3.5f).coerceIn(-75f, 75f)
+                val reticleCenter = Offset(bx, by)
+
+                val reticleColor = if (isStraight) SensorGreen else SensorAmber
+                drawCircle(color = reticleColor.copy(alpha = 0.85f), radius = 12f, center = reticleCenter)
+                drawCircle(color = Color.White, radius = 4f, center = reticleCenter)
+
+                // If aligning, draw charging progress arc around bullseye
+                if (holdProgress > 0f && !autoCalibratedSuccess) {
+                    drawArc(
+                        color = SensorGreen,
+                        startAngle = -90f,
+                        sweepAngle = holdProgress * 360f,
+                        useCenter = false,
+                        topLeft = Offset(center.x - 30f, center.y - 30f),
+                        size = androidx.compose.ui.geometry.Size(60f, 60f),
+                        style = Stroke(width = 4f)
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        // ── 2. Live Dynamic Directional Guidance Card ─────────────────────────
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = if (autoCalibratedSuccess) SensorGreen.copy(alpha = 0.12f)
+                else if (isStraight) SensorGreen.copy(alpha = 0.08f)
+                else BgElevated
+            ),
+            shape = RoundedCornerShape(14.dp),
+            border = androidx.compose.foundation.BorderStroke(
+                width = 1.5.dp,
+                color = if (autoCalibratedSuccess || isStraight) SensorGreen else OutlineSoft
+            )
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                if (autoCalibratedSuccess) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = null,
+                        tint = SensorGreen,
+                        modifier = Modifier.size(36.dp)
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "AUTO-CALIBRATION COMPLETE!",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = SensorGreen,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "Device zero reference locked straight ahead.\nAll sensors normalized to 0.0° baseline.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = onResetSuccess,
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ForestTeal)
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Calibrate Again", fontWeight = FontWeight.Bold)
+                    }
+                } else if (isStraight) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CenterFocusStrong,
+                            contentDescription = null,
+                            tint = SensorGreen,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "PERFECTLY STRAIGHT! KEEP STILL...",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = SensorGreen,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Auto-locking straight orientation in ${(1.5f * (1f - holdProgress)).coerceAtLeast(0f).let { String.format("%.1f", it) }}s",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextPrimary
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { holdProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = SensorGreen,
+                        trackColor = BgSurface
+                    )
+                } else {
+                    // Provide clear single primary instruction for natural operator alignment
+                    val (icon, title, desc) = when {
+                        !isPitchLevel && pitchError < -1.2f -> Triple(
+                            Icons.Default.ArrowUpward,
+                            "TILT UP / MOVE UP",
+                            "Pitch is ${String.format("%.1f", -pitchError)}° too low · Tilt nose upward to level horizon"
+                        )
+                        !isPitchLevel && pitchError > 1.2f -> Triple(
+                            Icons.Default.ArrowDownward,
+                            "TILT DOWN / MOVE DOWN",
+                            "Pitch is ${String.format("%.1f", pitchError)}° too high · Tilt nose downward to level horizon"
+                        )
+                        !isRollLevel && rollError > 1.2f -> Triple(
+                            Icons.Default.RotateLeft,
+                            "ROTATE LEFT (BANK CCW)",
+                            "Pod is tilted right by ${String.format("%.1f", rollError)}° · Rotate counter-clockwise to level"
+                        )
+                        !isRollLevel && rollError < -1.2f -> Triple(
+                            Icons.Default.RotateRight,
+                            "ROTATE RIGHT (BANK CW)",
+                            "Pod is tilted left by ${String.format("%.1f", -rollError)}° · Rotate clockwise to level"
+                        )
+                        else -> Triple(
+                            Icons.Default.GpsFixed,
+                            "CENTER DEVICE ON TARGET",
+                            "Hold device pointing straight ahead at eye level"
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = SensorAmber,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = SensorAmber,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        desc,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        // ── 3. Real-Time Pitch / Roll / Yaw Readings ──────────────────────────
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly
+        ) {
+            val pitchColor = if (isPitchLevel) SensorGreen else SensorAmber
+            val rollColor = if (isRollLevel) SensorGreen else SensorAmber
+
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("PITCH", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                Text(
+                    "${String.format("%+.1f", pitchError)}°",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = pitchColor,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(if (isPitchLevel) "LEVEL" else "OFF", style = MaterialTheme.typography.labelSmall, color = pitchColor)
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("ROLL", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                Text(
+                    "${String.format("%+.1f", rollError)}°",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = rollColor,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(if (isRollLevel) "LEVEL" else "OFF", style = MaterialTheme.typography.labelSmall, color = rollColor)
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("YAW", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                Text(
+                    "${String.format("%+.1f", currentYaw)}°",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = ForestTeal,
+                    fontWeight = FontWeight.Bold
+                )
+                Text("HEADING", style = MaterialTheme.typography.labelSmall, color = ForestTeal)
             }
         }
 
         Spacer(Modifier.height(16.dp))
 
-        Text("Current Pod Pitch: ${String.format("%.2f", currentPitch)}°", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-        Text("IMU Zero Offset: ${String.format("%.2f", imuOffset)}°", style = MaterialTheme.typography.labelMedium, color = ForestTeal)
-
-        Spacer(Modifier.height(12.dp))
-
+        // ── 4. Manual Calibration Action ──────────────────────────────────────
         Button(
-            onClick = onZeroCurrent,
+            onClick = onAutoCalibrate,
+            modifier = Modifier.fillMaxWidth(),
             shape = MaterialTheme.shapes.large,
-            colors = ButtonDefaults.buttonColors(containerColor = AccentAmber, contentColor = BgDeep)
+            colors = ButtonDefaults.buttonColors(containerColor = ForestTeal, contentColor = BgDeep)
         ) {
             Icon(Icons.Default.GpsFixed, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
-            Text("Zero Horizon at Current Position", fontWeight = FontWeight.Bold)
+            Text("Lock Current Position as Straight (0.0°)", fontWeight = FontWeight.Bold)
         }
     }
 }

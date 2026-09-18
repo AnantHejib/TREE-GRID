@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Espressif ESP32-S2 / ESP32-S3 Native USB CDC (0x303A = 12346) -->
+    <usb-device vendor-id="12346" />
+    <!-- Silicon Labs CP210x / CP2102 / CP2104 (0x10C4 = 4292) -->
+    <usb-device vendor-id="4292" />
+    <!-- WCH CH340 / CH341 / CH343 / CH9102 (0x1A86 = 6790) -->
+    <usb-device vendor-id="6790" />
+    <!-- FTDI FT232R / FT2232 (0x0403 = 1027) -->
+    <usb-device vendor-id="1027" />
+    <!-- Arduino (0x2341 = 9025) -->
+    <usb-device vendor-id="9025" />
+    <!-- Prolific PL2303 (0x067B = 1659) -->
+    <usb-device vendor-id="1659" />
+    <!-- Raspberry Pi Pico / RP2040 (0x2E8A = 11914) -->
+    <usb-device vendor-id="11914" />
+    <!-- STMicroelectronics Virtual COM (0x0483 = 1155) -->
+    <usb-device vendor-id="1155" />
+</resources>

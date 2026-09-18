@@ -30,6 +30,7 @@ captures/
 
 # APK (release) — keep debug APK path in readme but not track it
 app/build/outputs/apk/release/
+/*.apk
 
 # Local ML datasets, environments, and training outputs
 training/yolo11s_seg/.venv/
@@ -45,3 +46,6 @@ training/yolo11s_seg/runs/
 # TreePod firmware local credentials and PlatformIO output
 firmware/treepod-esp32/include/secrets.h
 firmware/treepod-esp32/.pio/
+firmware/bin/
+firmware/verified-*.jpg
+firmware/current-camera-*.jpg

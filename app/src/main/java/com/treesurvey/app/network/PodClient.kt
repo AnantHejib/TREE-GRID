@@ -29,6 +29,36 @@ interface PodClient {
      */
     suspend fun triggerAndDownloadJpeg(measurementId: String): ByteArray
 
+    /**
+     * Send command to save Point 1 or Point 2 on the device hardware and OLED.
+     */
+    suspend fun savePoint(point: Int): Boolean = false
+
+    /**
+     * Send command to reset 2-point state on the device.
+     */
+    suspend fun resetPoints(): Boolean = false
+
+    /**
+     * Send command to zero / tare the Yaw heading to 0.0 degrees on hardware.
+     */
+    suspend fun zeroYaw(): Boolean = false
+
+    /**
+     * Send command to zero / tare the Laser Horizon (pitch & roll) to 0.0 degrees on hardware.
+     */
+    suspend fun zeroLevel(): Boolean = false
+
+    /**
+     * Send command to start the interactive 6-axis motion calibration wizard.
+     */
+    suspend fun startCalibWizard(): Boolean = false
+
+    /**
+     * Send command to abort the calibration wizard.
+     */
+    suspend fun abortCalibWizard(): Boolean = false
+
     /** Gracefully close WebSocket and release resources. */
     suspend fun disconnect()
 }

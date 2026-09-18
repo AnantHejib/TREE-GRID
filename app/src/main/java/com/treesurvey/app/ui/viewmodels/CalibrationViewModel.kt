@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.treesurvey.app.domain.CalibrationRepository
+import com.treesurvey.app.network.ConnectionManager
 import com.treesurvey.app.network.TelemetryStore
 import com.treesurvey.app.network.model.CalibrationData
 import com.treesurvey.app.network.model.TelemetryFrame
@@ -21,7 +22,8 @@ enum class CalibrationStep(val title: String, val subtitle: String) {
 
 class CalibrationViewModel(
     private val calibrationRepo: CalibrationRepository,
-    private val telemetryStore: TelemetryStore
+    private val telemetryStore: TelemetryStore,
+    private val connectionManager: ConnectionManager? = null
 ) : ViewModel() {
 
     val telemetry: StateFlow<TelemetryFrame> = telemetryStore.latest
@@ -108,6 +110,36 @@ class CalibrationViewModel(
         val tel = telemetry.value
         _imuOffsetDeg.value = tel.pitchDeg
     }
+
+    // Auto-Calibration Straight Alignment State
+    private val _autoCalibratedSuccess = MutableStateFlow(false)
+    val autoCalibratedSuccess: StateFlow<Boolean> = _autoCalibratedSuccess.asStateFlow()
+
+    private val _autoAlignCountdownProgress = MutableStateFlow(0f)
+    val autoAlignCountdownProgress: StateFlow<Float> = _autoAlignCountdownProgress.asStateFlow()
+
+    fun updateAlignCountdown(progress: Float) {
+        _autoAlignCountdownProgress.value = progress
+        if (progress >= 1.0f) {
+            autoCalibrateStraight()
+        }
+    }
+
+    fun autoCalibrateStraight() {
+        val tel = telemetry.value
+        _imuOffsetDeg.value = tel.pitchDeg
+        viewModelScope.launch {
+            connectionManager?.zeroYaw()
+            saveAndApplyCalibration()
+            _autoCalibratedSuccess.value = true
+        }
+    }
+
+    fun resetAutoCalibratedFlag() {
+        _autoCalibratedSuccess.value = false
+        _autoAlignCountdownProgress.value = 0f
+    }
+
     fun updateRangeOffset(offsetM: Float) { _rangeOffsetM.value = offsetM }
 
     fun loadPreset(presetName: String) {
@@ -176,7 +208,8 @@ class CalibrationViewModel(
                 @Suppress("UNCHECKED_CAST")
                 return CalibrationViewModel(
                     CalibrationRepository.instance,
-                    TelemetryStore.instance
+                    TelemetryStore.instance,
+                    ConnectionManager.getInstance(context)
                 ) as T
             }
         }

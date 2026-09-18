@@ -36,6 +36,7 @@ class MockPodClient : PodClient {
             val range = 5.0f + (0.2f * sin(t.toFloat())) + Random.nextFloat() * 0.05f
             val pitch = -2.0f + (0.5f * sin((t * 0.3).toFloat()))
             val roll = 0.5f * sin((t * 0.7).toFloat())
+            val yaw = ((t * 2.0).toFloat() % 360f) - 180f
             val yawRate = 0.3f + Random.nextFloat() * 0.4f
             val motion = yawRate < 2.0f && Math.abs(roll) < 3.0f
 
@@ -45,6 +46,7 @@ class MockPodClient : PodClient {
                     rangeQuality = if (motion) 0.85f + Random.nextFloat() * 0.15f else 0.4f,
                     pitchDeg = pitch.toFloat(),
                     rollDeg = roll.toFloat(),
+                    yawDeg = yaw,
                     yawRateDegPerSec = yawRate,
                     motionBelowThreshold = motion,
                     batteryPercent = 85,
@@ -61,6 +63,11 @@ class MockPodClient : PodClient {
         delay(800) // simulate download
         return generateSyntheticTreeJpeg()
     }
+
+    override suspend fun zeroYaw(): Boolean = true
+    override suspend fun zeroLevel(): Boolean = true
+    override suspend fun startCalibWizard(): Boolean = true
+    override suspend fun abortCalibWizard(): Boolean = true
 
     override suspend fun disconnect() {
         streaming = false

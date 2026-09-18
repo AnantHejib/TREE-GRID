@@ -57,3 +57,20 @@ val TextDisabled: Color
 
 val TextTertiary: Color
     get() = TextDisabled
+
+// === Glassmorphism Tokens ===
+val GlassBackground: Color
+    get() = if (ThemeState.isDarkMode) Color(0x1F223830) else Color(0x60FFFFFF)
+
+val GlassBackgroundElevated: Color
+    get() = if (ThemeState.isDarkMode) Color(0x332E4A40) else Color(0x85FFFFFF)
+
+val GlassBorder: Color
+    get() = if (ThemeState.isDarkMode) Color(0x38FFFFFF) else Color(0x3500322A)
+
+val GlassBorderGlow: Color
+    get() = if (ThemeState.isDarkMode) Color(0x6600FF88) else Color(0x5523643B)
+
+val NeonGreen = Color(0xFF00FF88)
+val NeonCyan  = Color(0xFF00E5FF)
+val NeonAmber = Color(0xFFFFB830)

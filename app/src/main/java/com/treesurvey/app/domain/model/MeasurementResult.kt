@@ -28,7 +28,14 @@ sealed class MeasurementResult {
         val rightEdgePx: Int,
         val trunkRowPx: Int,
         val processedJpegPath: String,
-        val qualityFlags: Int = 0
+        val qualityFlags: Int = 0,
+        val rawMaskJpegPath: String? = null,
+        val pitchDeg: Float = 0f,
+        val rollDeg: Float = 0f,
+        val bandRowCoveragePercent: Float = 100f,
+        val widthSpreadPx: Float = 0f,
+        val calibratedRangeUncertaintyM: Float = 0.01f,
+        val focalUncertaintyPx: Float = 0f
     ) : MeasurementResult()
 
     /**
@@ -62,6 +69,35 @@ sealed class MeasurementResult {
         val distanceM: Float,
         val leftAngleDeg: Float,
         val rightAngleDeg: Float,
+        val uncertaintyM: Float = 0f
+    ) : MeasurementResult()
+
+    /**
+     * 2-Point 3D Distance result using Pythagoras theorem.
+     *
+     * @param directDistanceM      Direct 3D Euclidean distance (hypotenuse) in metres.
+     * @param horizontalDistanceM  Horizontal distance between the two points in metres.
+     * @param verticalHeightM      Vertical elevation / height difference in metres.
+     * @param point1DistanceM      Point 1 range in metres.
+     * @param point1PitchDeg       Point 1 pitch angle in degrees.
+     * @param point1RollDeg        Point 1 roll angle in degrees.
+     * @param point2DistanceM      Point 2 range in metres.
+     * @param point2PitchDeg       Point 2 pitch angle in degrees.
+     * @param point2RollDeg        Point 2 roll angle in degrees.
+     * @param pitchDeltaDeg        Pitch angle difference in degrees.
+     * @param uncertaintyM         Uncertainty estimate in metres.
+     */
+    data class TwoPoint(
+        val directDistanceM: Float,
+        val horizontalDistanceM: Float,
+        val verticalHeightM: Float,
+        val point1DistanceM: Float,
+        val point1PitchDeg: Float,
+        val point1RollDeg: Float = 0f,
+        val point2DistanceM: Float,
+        val point2PitchDeg: Float,
+        val point2RollDeg: Float = 0f,
+        val pitchDeltaDeg: Float = 0f,
         val uncertaintyM: Float = 0f
     ) : MeasurementResult()
 

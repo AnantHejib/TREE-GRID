@@ -18,13 +18,28 @@ data class TelemetryFrame(
     val rangeQuality: Float = 0f,
     val pitchDeg: Float = 0f,
     val rollDeg: Float = 0f,
+    val yawDeg: Float = 0f,
     val yawRateDegPerSec: Float = 0f,
     val motionBelowThreshold: Boolean = false,
     val batteryPercent: Int = 0,
     val podState: String = "idle",
-    val timestampMs: Long = 0L
+    val timestampMs: Long = 0L,
+    val p1Saved: Boolean = false,
+    val p2Saved: Boolean = false,
+    val p1DistM: Float = Float.NaN,
+    val p2DistM: Float = Float.NaN,
+    val p1PitchDeg: Float = 0f,
+    val p2PitchDeg: Float = 0f,
+    val p1YawDeg: Float = 0f,
+    val p2YawDeg: Float = 0f,
+    val calcDistM: Float = Float.NaN,
+    val calcHorizM: Float = Float.NaN,
+    val calcDeltaZM: Float = Float.NaN,
+    val calcDeltaYawDeg: Float = 0f,
+    val wizActive: Boolean = false,
+    val wizStep: Int = 0
 ) {
-    val rangeValid: Boolean get() = !rangeM.isNaN() && rangeM > 0.5f && rangeQuality >= 0.5f
+    val rangeValid: Boolean get() = !rangeM.isNaN() && rangeM > 0.05f
     val isStale: Boolean get() = System.currentTimeMillis() - timestampMs > 2_000L
 
     companion object {

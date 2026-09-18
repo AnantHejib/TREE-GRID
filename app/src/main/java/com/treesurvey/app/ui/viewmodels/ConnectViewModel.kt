@@ -14,6 +14,13 @@ class ConnectViewModel(private val connectionManager: ConnectionManager) : ViewM
     val appState = connectionManager.appState.stateIn(viewModelScope, SharingStarted.Eagerly, AppState.DISCONNECTED)
     val errorMessage = connectionManager.errorMessage.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    /** Connect directly to TreePod hardware via USB-C OTG cable (Zero Wi-Fi). */
+    fun connectUsb() {
+        viewModelScope.launch { connectionManager.connectUsb() }
+    }
+
+    fun isUsbDeviceAttached(): Boolean = connectionManager.isUsbDeviceAttached()
+
     /** Connect to a real pod by SSID. */
     fun connectToSsid(ssid: String) {
         viewModelScope.launch { connectionManager.connect(ssid) }

@@ -72,10 +72,19 @@ class DbhProcessor(private val context: Context) {
         measurementId: String,
         trunkHintNormalized: RectF? = null,
         additionalQualityFlags: Int = 0,
-        rangeStdM: Float = 0.01f
+        rangeStdM: Float = 0.01f,
+        pitchDeg: Float = 0f,
+        rollDeg: Float = 0f,
+        isSensorDistance: Boolean = true
     ): MeasurementResult = withContext(Dispatchers.Default) {
 
         val startMs = System.currentTimeMillis()
+
+        if (abs(pitchDeg) > 12f || abs(rollDeg) > 8f) {
+            return@withContext MeasurementResult.Error(
+                "Extreme pose rejected: pitch (${String.format(Locale.US, "%.1f", pitchDeg)}°) must be within ±12° and roll (${String.format(Locale.US, "%.1f", rollDeg)}°) within ±8°"
+            )
+        }
 
         try {
             // Step 1 — Decode JPEG
@@ -107,7 +116,7 @@ class DbhProcessor(private val context: Context) {
             // Step 5-6 — Sobel + IQR-robust edge refinement
             val expectedLeftPx = trunkHintNormalized?.left?.times(undistorted.width)?.toInt()
             val expectedRightPx = trunkHintNormalized?.right?.times(undistorted.width)?.toInt()
-            val (leftEdge, rightEdge, confidence) = refineEdges(
+            val edgeResult = refineEdges(
                 undistorted,
                 roiRect,
                 maskResult,
@@ -115,9 +124,32 @@ class DbhProcessor(private val context: Context) {
                 expectedLeftPx,
                 expectedRightPx
             )
+            val leftEdge = edgeResult.leftEdge
+            val rightEdge = edgeResult.rightEdge
+            val confidence = edgeResult.confidence
 
             if (leftEdge < 0 || rightEdge < 0) {
-                return@withContext MeasurementResult.Error("Edge refinement failed — retake")
+                return@withContext MeasurementResult.Error(
+                    edgeResult.rejectionReason ?: "Edge refinement failed — trunk boundaries could not be verified"
+                )
+            }
+
+            // Reject edge clipping at image boundaries
+            if (leftEdge <= 4 || rightEdge >= undistorted.width - 4) {
+                return@withContext MeasurementResult.Error("Trunk edge clipped by frame border — re-center the trunk")
+            }
+
+            // Reject if TSD20 beam footprint (3.4° FoV) spills outside trunk bark edges
+            val beamHalfAngleRad = Math.toRadians(1.7)
+            val beamFootprintRadiusPx = (captureCalibration.fx * tan(beamHalfAngleRad)).toFloat()
+            val laserX = safeBoresightX.toFloat()
+            val beamLeftPx = laserX - beamFootprintRadiusPx
+            val beamRightPx = laserX + beamFootprintRadiusPx
+
+            if (beamLeftPx < leftEdge || beamRightPx > rightEdge) {
+                return@withContext MeasurementResult.Error(
+                    "TSD20 beam footprint (3.4° FoV) spills outside trunk bark edges (${leftEdge}..${rightEdge} px) — center trunk on laser boresight or move closer"
+                )
             }
 
             // Step 7 — Cylinder-corrected DBH formula
@@ -136,16 +168,35 @@ class DbhProcessor(private val context: Context) {
             val dbhCm = estimate.diameterCm
             if (!dbhCm.isFinite() || dbhCm !in 1f..500f) {
                 return@withContext MeasurementResult.Error(
-                    "DBH geometry is outside the measurable range â€” verify distance and camera calibration"
+                    "DBH geometry is outside the measurable range — verify distance and camera calibration"
                 )
             }
 
+            val effectiveMask = maskResult ?: synthesizeTrunkMask(roiRect, leftEdge, rightEdge)
+
             // Step 8 — Annotate evidence JPEG and save
-            val annotated = annotateEvidence(undistorted, leftEdge, rightEdge, safeBoresightY, roiRect)
+            val annotated = annotateEvidence(
+                src = undistorted,
+                leftPx = leftEdge,
+                rightPx = rightEdge,
+                centerY = safeBoresightY,
+                roi = roiRect,
+                mask = effectiveMask,
+                dbhCm = dbhCm,
+                rangeM = rangeM,
+                pitchDeg = pitchDeg,
+                rollDeg = rollDeg,
+                confidence = confidence,
+                isSensorDistance = isSensorDistance
+            )
             val evidencePath = saveEvidenceJpeg(annotated, measurementId)
+            val maskPath = saveRawMaskJpeg(effectiveMask, roiRect, undistorted.width, undistorted.height, leftEdge, rightEdge, measurementId)
 
             val durationMs = System.currentTimeMillis() - startMs
             Log.i(TAG, "DBH processed in ${durationMs}ms — DBH=${String.format("%.1f", dbhCm)}cm conf=${confidence}%")
+
+            val rangeUncertainty = maxOf(0.05f, rangeM * 0.01f)
+            val focalUncertainty = captureCalibration.fx * focalRelativeStd
 
             MeasurementResult.Dbh(
                 dbhCm            = dbhCm,
@@ -158,7 +209,14 @@ class DbhProcessor(private val context: Context) {
                 processedJpegPath = evidencePath,
                 qualityFlags     = buildQualityFlags(confidence, leftEdge, rightEdge, undistorted.width) or
                     additionalQualityFlags or modelFallbackFlag or
-                    (if (estimate.uncertaintyCm > max(1.0f, dbhCm * 0.05f)) 0x20 else 0)
+                    (if (estimate.uncertaintyCm > max(1.0f, dbhCm * 0.05f)) 0x20 else 0),
+                rawMaskJpegPath  = maskPath,
+                pitchDeg         = pitchDeg,
+                rollDeg          = rollDeg,
+                bandRowCoveragePercent = edgeResult.coveragePercent,
+                widthSpreadPx    = edgeResult.widthSpreadPx,
+                calibratedRangeUncertaintyM = rangeUncertainty,
+                focalUncertaintyPx = focalUncertainty
             )
 
         } catch (e: Exception) {
@@ -402,6 +460,15 @@ class DbhProcessor(private val context: Context) {
     // Step 5-6: Gaussian blur + Sobel gradient + IQR-robust edge refinement
     // -------------------------------------------------------------------------
 
+    data class RefinedEdgesResult(
+        val leftEdge: Int,
+        val rightEdge: Int,
+        val confidence: Int,
+        val coveragePercent: Float = 0f,
+        val widthSpreadPx: Float = 0f,
+        val rejectionReason: String? = null
+    )
+
     private fun refineEdges(
         img: Bitmap,
         roi: Rect,
@@ -409,7 +476,7 @@ class DbhProcessor(private val context: Context) {
         centerY: Int,
         expectedLeftPx: Int?,
         expectedRightPx: Int?
-    ): Triple<Int, Int, Int> {
+    ): RefinedEdgesResult {
 
         // Pre-compute grayscale luma for the ROI (avoids repeated getPixel calls)
         val roiW = roi.width()
@@ -430,6 +497,7 @@ class DbhProcessor(private val context: Context) {
 
         val bandRows = (centerY - DBH_BAND_HALF_HEIGHT).coerceAtLeast(roi.top)..
                        (centerY + DBH_BAND_HALF_HEIGHT).coerceAtMost(roi.bottom - 1)
+        val totalBandRows = (bandRows.last - bandRows.first + 1).coerceAtLeast(1)
 
         val expectedLeftLocal = expectedLeftPx?.minus(roi.left)
         val expectedRightLocal = expectedRightPx?.minus(roi.left)
@@ -449,7 +517,7 @@ class DbhProcessor(private val context: Context) {
         if (expectedLeftLocal != null && expectedRightLocal != null &&
             (hsvEvidence == null || hsvEvidence.profile.reliability < 0.42f)) {
             Log.w(TAG, "HSV trunk profile is not reliable enough for measurement")
-            return Triple(-1, -1, 0)
+            return RefinedEdgesResult(-1, -1, 0, 0f, 0f, "HSV trunk profile is not reliable enough for measurement")
         }
         val hsvBounds = hsvEvidence?.let {
             val proposalWidth = expectedRightLocal!! - expectedLeftLocal!!
@@ -467,7 +535,7 @@ class DbhProcessor(private val context: Context) {
         }
         if (expectedLeftLocal != null && expectedRightLocal != null && hsvBounds == null) {
             Log.w(TAG, "HSV evidence does not confirm both trunk edges")
-            return Triple(-1, -1, 0)
+            return RefinedEdgesResult(-1, -1, 0, 0f, 0f, "HSV evidence does not confirm both trunk edges")
         }
         // Detector geometry anchors the search; HSV can correct it without being
         // allowed to jump to a similarly-coloured background object.
@@ -507,7 +575,9 @@ class DbhProcessor(private val context: Context) {
             }
         }
 
-        if (rowWidths.size < MIN_VALID_ROWS) return Triple(-1, -1, 0)
+        if (rowWidths.size < MIN_VALID_ROWS) {
+            return RefinedEdgesResult(-1, -1, 0, 0f, 0f, "Too few valid measurement band rows ($MIN_VALID_ROWS required)")
+        }
 
         // IQR outlier rejection — discard rows where width is outside Q1-1.5IQR … Q3+1.5IQR
         val sorted = rowWidths.sorted()
@@ -519,7 +589,9 @@ class DbhProcessor(private val context: Context) {
 
         val filtered = rowWidths.indices
             .filter { rowWidths[it] in lo..hi }
-        if (filtered.size < MIN_VALID_ROWS) return Triple(-1, -1, 0)
+        if (filtered.size < MIN_VALID_ROWS) {
+            return RefinedEdgesResult(-1, -1, 0, 0f, 0f, "Outlier rejection left too few consistent rows")
+        }
 
         val filtLeft  = filtered.map { leftEdges[it] }.sorted()
         val filtRight = filtered.map { rightEdges[it] }.sorted()
@@ -528,6 +600,9 @@ class DbhProcessor(private val context: Context) {
         val medLeft   = filtLeft[filtLeft.size / 2]
         val medRight  = filtRight[filtRight.size / 2]
         val medWidth  = filtWidths[filtWidths.size / 2]
+
+        val coveragePercent = (filtered.size.toFloat() / totalBandRows * 100f).coerceIn(0f, 100f)
+        val widthSpreadPx = (hi - lo).coerceAtLeast(0f)
 
         // Confidence: row agreement + mask IoU
         val stdDev = filtWidths.map { (it - medWidth).pow(2) }.average().let { sqrt(it).toFloat() }
@@ -552,7 +627,31 @@ class DbhProcessor(private val context: Context) {
         val confidence = ((rowAgreement * 0.50f + maskOrProposalConf * 0.30f + hsvAgreement * 0.20f) * 100f)
             .toInt().coerceIn(0, 100)
 
-        return Triple(medLeft, medRight, confidence)
+        // Reject if width variation is excessive (split stem, fork, or wall leakage)
+        if (medWidth > 0f && (stdDev / medWidth) > 0.22f) {
+            return RefinedEdgesResult(-1, -1, 0, coveragePercent, widthSpreadPx,
+                "Trunk width inconsistent across measurement band (possible fork, split or background leakage)")
+        }
+
+        // Reject if row coverage across band is poor
+        if (coveragePercent < 20f) {
+            return RefinedEdgesResult(-1, -1, 0, coveragePercent, widthSpreadPx,
+                "Insufficient measurement band row coverage (${String.format(Locale.US, "%.0f", coveragePercent)}%) — re-aim centered")
+        }
+
+        if (confidence < 45) {
+            return RefinedEdgesResult(-1, -1, confidence, coveragePercent, widthSpreadPx,
+                "Trunk boundary confidence ($confidence%) below required metrology threshold")
+        }
+
+        return RefinedEdgesResult(
+            leftEdge = medLeft,
+            rightEdge = medRight,
+            confidence = confidence,
+            coveragePercent = coveragePercent,
+            widthSpreadPx = widthSpreadPx,
+            rejectionReason = null
+        )
     }
 
     /**
@@ -735,6 +834,32 @@ class DbhProcessor(private val context: Context) {
         return DbhGeometry.cylinderDiameterCm(rangeM, trunkWidthPx, fx)
     }
 
+    private fun synthesizeTrunkMask(
+        roi: Rect,
+        leftPx: Int,
+        rightPx: Int
+    ): FloatArray {
+        val mask = FloatArray(modelInputSize * modelInputSize)
+        val leftNorm = ((leftPx - roi.left).toFloat() / roi.width().coerceAtLeast(1)).coerceIn(0f, 1f)
+        val rightNorm = ((rightPx - roi.left).toFloat() / roi.width().coerceAtLeast(1)).coerceIn(0f, 1f)
+        val lIdx = (leftNorm * modelInputSize).toInt()
+        val rIdx = (rightNorm * modelInputSize).toInt()
+        val span = (rIdx - lIdx).coerceAtLeast(1)
+        for (y in 0 until modelInputSize) {
+            val yOffset = y * modelInputSize
+            for (x in 0 until modelInputSize) {
+                if (x in lIdx..rIdx) {
+                    val distToEdge = minOf(x - lIdx, rIdx - x)
+                    val edgeFactor = (distToEdge.toFloat() / (span * 0.1f)).coerceIn(0.3f, 1f)
+                    mask[yOffset + x] = 0.90f * edgeFactor
+                } else {
+                    mask[yOffset + x] = 0.05f
+                }
+            }
+        }
+        return mask
+    }
+
     // -------------------------------------------------------------------------
     // Step 8: Annotate evidence JPEG with edge + band overlay
     // -------------------------------------------------------------------------
@@ -746,67 +871,206 @@ class DbhProcessor(private val context: Context) {
      *   - Cyan measurement band rectangle
      *   - White crosshair dot at boresight
      */
+    /**
+     * Draws rich visual overlay on the undistorted bitmap:
+     *   - Translucent neon green/cyan mask (#4000FF66) over the detected trunk region
+     *   - Measurement band dual horizontal marker lines
+     *   - Green vertical calipers at left/right edges
+     *   - Amber/gold horizontal span bar with alignment arrows
+     *   - White crosshair dot at boresight
+     *   - Top-Left HUD (Heads-Up Display) with DBH, Distance, Tilt, Confidence
+     */
     private fun annotateEvidence(
         src: Bitmap,
         leftPx: Int,
         rightPx: Int,
         centerY: Int,
-        roi: Rect
+        roi: Rect,
+        mask: FloatArray?,
+        dbhCm: Float,
+        rangeM: Float,
+        pitchDeg: Float,
+        rollDeg: Float,
+        confidence: Int,
+        isSensorDistance: Boolean
     ): Bitmap {
         val annotated = src.copy(Bitmap.Config.ARGB_8888, true)
         val canvas    = Canvas(annotated)
+        val scale     = (src.width / 1080f).coerceIn(0.8f, 2.5f)
 
-        // Measurement band region
+        // 1. Trunk Mask Overlay
+        if (mask != null) {
+            val maskBmp = Bitmap.createBitmap(modelInputSize, modelInputSize, Bitmap.Config.ARGB_8888)
+            val maskPixels = IntArray(modelInputSize * modelInputSize)
+            val tintColor = Color.argb(90, 0, 255, 102) // #5A00FF66 Neon translucent
+            for (i in mask.indices) {
+                if (mask[i] > 0.45f) {
+                    maskPixels[i] = tintColor
+                }
+            }
+            maskBmp.setPixels(maskPixels, 0, modelInputSize, 0, 0, modelInputSize, modelInputSize)
+            canvas.drawBitmap(maskBmp, null, roi, null)
+            maskBmp.recycle()
+        } else {
+            val paintTrunkFallback = Paint().apply {
+                color = Color.argb(80, 0, 255, 102)
+                style = Paint.Style.FILL
+            }
+            canvas.drawRect(leftPx.toFloat(), roi.top.toFloat(), rightPx.toFloat(), roi.bottom.toFloat(), paintTrunkFallback)
+        }
+
+        // 2. Measurement band region
         val bandTop    = (centerY - DBH_BAND_HALF_HEIGHT).coerceAtLeast(0)
         val bandBottom = (centerY + DBH_BAND_HALF_HEIGHT).coerceAtMost(src.height - 1)
 
+        val paintCyanTranslucent = Paint().apply {
+            color       = Color.argb(60, 0, 201, 167)    // ForestTeal translucent band fill
+            style       = Paint.Style.FILL
+            isAntiAlias = true
+        }
+        canvas.drawRect(leftPx.toFloat(), bandTop.toFloat(), rightPx.toFloat(), bandBottom.toFloat(), paintCyanTranslucent)
+
+        val paintBandBoundary = Paint().apply {
+            color       = Color.argb(180, 0, 201, 167)   // ForestTeal dual horizontal markers
+            strokeWidth = 3f * scale
+            style       = Paint.Style.STROKE
+            isAntiAlias = true
+        }
+        val extendX = 35f * scale
+        canvas.drawLine(leftPx - extendX, bandTop.toFloat(), rightPx + extendX, bandTop.toFloat(), paintBandBoundary)
+        canvas.drawLine(leftPx - extendX, bandBottom.toFloat(), rightPx + extendX, bandBottom.toFloat(), paintBandBoundary)
+
+        // 3. Left and Right edge vertical calipers
         val paintGreen = Paint().apply {
-            color       = Color.argb(220, 57, 224, 121)  // SensorGreen
-            strokeWidth = 6f
+            color       = Color.argb(240, 57, 224, 121)  // SensorGreen
+            strokeWidth = 5f * scale
             style       = Paint.Style.STROKE
             isAntiAlias = true
         }
+        val calipExtend = 20f * scale
+        canvas.drawLine(leftPx.toFloat(), (bandTop - calipExtend).coerceAtLeast(0f), leftPx.toFloat(), (bandBottom + calipExtend).coerceAtMost(src.height.toFloat()), paintGreen)
+        canvas.drawLine(rightPx.toFloat(), (bandTop - calipExtend).coerceAtLeast(0f), rightPx.toFloat(), (bandBottom + calipExtend).coerceAtMost(src.height.toFloat()), paintGreen)
+
+        // 4. Horizontal span bar at center
         val paintAmber = Paint().apply {
-            color       = Color.argb(200, 255, 184, 48)   // SensorAmber
-            strokeWidth = 5f
+            color       = Color.argb(230, 255, 184, 48)   // SensorAmber
+            strokeWidth = 4f * scale
             style       = Paint.Style.STROKE
             isAntiAlias = true
         }
-        val paintCyan = Paint().apply {
-            color       = Color.argb(80, 0, 201, 167)    // ForestTeal translucent
-            strokeWidth = 3f
-            style       = Paint.Style.STROKE
-            isAntiAlias = true
-        }
-        val paintWhite = Paint().apply {
-            color       = Color.WHITE
-            strokeWidth = 3f
-            isAntiAlias = true
-        }
-
-        // Measurement band rectangle
-        canvas.drawRect(leftPx.toFloat(), bandTop.toFloat(), rightPx.toFloat(), bandBottom.toFloat(), paintCyan)
-
-        // Left edge vertical line
-        canvas.drawLine(leftPx.toFloat(), bandTop.toFloat(), leftPx.toFloat(), bandBottom.toFloat(), paintGreen)
-        // Right edge vertical line
-        canvas.drawLine(rightPx.toFloat(), bandTop.toFloat(), rightPx.toFloat(), bandBottom.toFloat(), paintGreen)
-
-        // Horizontal span bar at center
         canvas.drawLine(leftPx.toFloat(), centerY.toFloat(), rightPx.toFloat(), centerY.toFloat(), paintAmber)
 
         // Arrow ticks at edges
-        val tick = 40f
-        canvas.drawLine(leftPx.toFloat(), centerY.toFloat(), (leftPx + tick).toFloat(), centerY.toFloat(), paintGreen)
-        canvas.drawLine(rightPx.toFloat(), centerY.toFloat(), (rightPx - tick).toFloat(), centerY.toFloat(), paintGreen)
+        val tick = 35f * scale
+        canvas.drawLine(leftPx.toFloat(), centerY.toFloat(), leftPx + tick, centerY.toFloat() - tick * 0.35f, paintGreen)
+        canvas.drawLine(leftPx.toFloat(), centerY.toFloat(), leftPx + tick, centerY.toFloat() + tick * 0.35f, paintGreen)
+        canvas.drawLine(rightPx.toFloat(), centerY.toFloat(), rightPx - tick, centerY.toFloat() - tick * 0.35f, paintGreen)
+        canvas.drawLine(rightPx.toFloat(), centerY.toFloat(), rightPx - tick, centerY.toFloat() + tick * 0.35f, paintGreen)
 
-        // Boresight crosshair dot
+        // 5. Boresight crosshair dot
         val cx = ((leftPx + rightPx) / 2).toFloat()
-        canvas.drawCircle(cx, centerY.toFloat(), 12f, paintWhite)
-        canvas.drawLine(cx - 20f, centerY.toFloat(), cx + 20f, centerY.toFloat(), paintAmber)
-        canvas.drawLine(cx, centerY.toFloat() - 20f, cx, centerY.toFloat() + 20f, paintAmber)
+        val paintWhite = Paint().apply {
+            color       = Color.WHITE
+            strokeWidth = 3f * scale
+            isAntiAlias = true
+        }
+        canvas.drawCircle(cx, centerY.toFloat(), 10f * scale, paintWhite)
+        canvas.drawLine(cx - 18f * scale, centerY.toFloat(), cx + 18f * scale, centerY.toFloat(), paintAmber)
+        canvas.drawLine(cx, centerY.toFloat() - 18f * scale, cx, centerY.toFloat() + 18f * scale, paintAmber)
+
+        // 6. Top-Left HUD Card Overlay
+        val hudLeft   = 24f * scale
+        val hudTop    = 24f * scale
+        val hudWidth  = 340f * scale
+        val hudHeight = 180f * scale
+        val cornerRad = 14f * scale
+
+        val hudBg = Paint().apply {
+            color       = Color.argb(215, 16, 26, 22)
+            style       = Paint.Style.FILL
+            isAntiAlias = true
+        }
+        val hudBorder = Paint().apply {
+            color       = Color.argb(190, 57, 224, 121)
+            strokeWidth = 2.5f * scale
+            style       = Paint.Style.STROKE
+            isAntiAlias = true
+        }
+        val hudRect = RectF(hudLeft, hudTop, hudLeft + hudWidth, hudTop + hudHeight)
+        canvas.drawRoundRect(hudRect, cornerRad, cornerRad, hudBg)
+        canvas.drawRoundRect(hudRect, cornerRad, cornerRad, hudBorder)
+
+        val textDbh = Paint().apply {
+            color       = Color.argb(255, 57, 224, 121)
+            textSize    = 28f * scale
+            typeface    = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            isAntiAlias = true
+        }
+        val textDist = Paint().apply {
+            color       = Color.WHITE
+            textSize    = 19f * scale
+            typeface    = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+            isAntiAlias = true
+        }
+        val textMeta = Paint().apply {
+            color       = Color.argb(220, 200, 220, 210)
+            textSize    = 17f * scale
+            typeface    = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+            isAntiAlias = true
+        }
+
+        val padX = hudLeft + 18f * scale
+        canvas.drawText("DBH: %.1f cm".format(Locale.US, dbhCm), padX, hudTop + 42f * scale, textDbh)
+        val sensorLabel = if (isSensorDistance) "(LiDAR)" else "(Optics)"
+        canvas.drawText("Distance: %.2f m %s".format(Locale.US, rangeM, sensorLabel), padX, hudTop + 82f * scale, textDist)
+        canvas.drawText("Tilt: P:%.1f°  R:%.1f°".format(Locale.US, pitchDeg, rollDeg), padX, hudTop + 120f * scale, textMeta)
+        canvas.drawText("Confidence: %d%%".format(Locale.US, confidence), padX, hudTop + 155f * scale, textMeta)
 
         return annotated
+    }
+
+    private fun saveRawMaskJpeg(
+        mask: FloatArray?,
+        roi: Rect,
+        imgW: Int,
+        imgH: Int,
+        leftPx: Int,
+        rightPx: Int,
+        measurementId: String
+    ): String {
+        val maskBmp = Bitmap.createBitmap(imgW, imgH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(maskBmp)
+        canvas.drawColor(Color.BLACK)
+
+        if (mask != null) {
+            val roiMaskBmp = Bitmap.createBitmap(modelInputSize, modelInputSize, Bitmap.Config.ARGB_8888)
+            val pixels = IntArray(modelInputSize * modelInputSize)
+            val white = Color.WHITE
+            for (i in mask.indices) {
+                if (mask[i] > 0.45f) {
+                    pixels[i] = white
+                }
+            }
+            roiMaskBmp.setPixels(pixels, 0, modelInputSize, 0, 0, modelInputSize, modelInputSize)
+            canvas.drawBitmap(roiMaskBmp, null, roi, null)
+            roiMaskBmp.recycle()
+        } else {
+            val paintWhite = Paint().apply {
+                color = Color.WHITE
+                style = Paint.Style.FILL
+            }
+            canvas.drawRect(leftPx.toFloat(), roi.top.toFloat(), rightPx.toFloat(), roi.bottom.toFloat(), paintWhite)
+        }
+
+        val dir = File(context.filesDir, "evidence").also { it.mkdirs() }
+        val file = File(dir, "${measurementId}_mask.jpg")
+        FileOutputStream(file).use { maskBmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+
+        // Also save mask directly into phone's public Treepod_Capture folder
+        TreepodStorageManager.saveCapturedBitmap(context, maskBmp, measurementId, "trunk_mask", 90)
+
+        maskBmp.recycle()
+        return file.absolutePath
     }
 
     // -------------------------------------------------------------------------
@@ -824,6 +1088,10 @@ class DbhProcessor(private val context: Context) {
         val dir  = File(context.filesDir, "evidence").also { it.mkdirs() }
         val file = File(dir, "$measurementId.jpg")
         FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+
+        // Also save annotated DBH result directly into phone's public Treepod_Capture folder
+        TreepodStorageManager.saveCapturedBitmap(context, bitmap, measurementId, "dbh_annotated", 92)
+
         return file.absolutePath
     }
 }

@@ -9,22 +9,31 @@ import android.hardware.camera2.CameraCharacteristics
 import android.util.SizeF
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
-import androidx.camera.camera2.interop.Camera2CameraInfo
-import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import com.treesurvey.app.domain.YoloTreeDetector
+import java.util.concurrent.Executors
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -34,30 +43,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import com.treesurvey.app.domain.YoloTreeDetector
-import com.treesurvey.app.domain.TrunkAlignment
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.treesurvey.app.domain.SurveyLocationTracker
+import com.treesurvey.app.network.ConnectionManager
 import com.treesurvey.app.network.model.TelemetryFrame
+import com.treesurvey.app.ui.components.*
 import com.treesurvey.app.ui.theme.*
 import com.treesurvey.app.ui.viewmodels.DbhUiState
 import com.treesurvey.app.ui.viewmodels.DbhViewModel
 import java.io.ByteArrayOutputStream
-import java.util.concurrent.Executors
+import java.util.Locale
+
+private enum class DbhCaptureSource { PHONE, TREEPOD }
 
 @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
 @Composable
@@ -69,25 +77,30 @@ fun DbhScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    val uiState  by viewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsState()
     val telemetry by viewModel.telemetry.collectAsState()
     val errorMessage by viewModel.errorMessage.collectAsState()
+    val handshake by ConnectionManager.getInstance(context).handshake.collectAsState()
+    val isPodConnected = handshake != null || (telemetry.rangeValid && telemetry.rangeM in 0.3f..35f)
 
-    var distanceText by remember { mutableStateOf("") }
-    var distanceWasEdited by remember { mutableStateOf(false) }
+    var manualDistanceText by remember { mutableStateOf("") }
     var phoneOptics by remember { mutableStateOf(PhoneCameraOptics.fallback()) }
-    val measurementDistance = distanceText.toFloatOrNull()?.takeIf { it in 0.5f..30f }
+    var captureSource by remember { mutableStateOf(DbhCaptureSource.PHONE) }
 
-    LaunchedEffect(telemetry.rangeValid, telemetry.rangeM) {
-        if (!distanceWasEdited && telemetry.rangeValid && telemetry.rangeM in 0.5f..30f) {
-            distanceText = String.format(java.util.Locale.US, "%.2f", telemetry.rangeM)
-        }
-    }
+    // PONO supplies slant range. Pose is handled by rejection gates; applying a
+    // cosine correction here would require a separately validated geometry model.
+    val sensorSlantM = telemetry.rangeM
+    val activeSensorDistance = if (telemetry.rangeValid && !telemetry.isStale && telemetry.rangeM in 0.3f..35f) {
+        telemetry.rangeM
+    } else null
+
+    val manualDistance = manualDistanceText.toFloatOrNull()?.takeIf { it in 0.3f..35f }
+    val measurementDistance = activeSensorDistance ?: manualDistance
 
     val currentDistance by rememberUpdatedState(measurementDistance ?: 1f)
     val currentOptics by rememberUpdatedState(phoneOptics)
 
-    // ── Camera Permission ───────────────────────────────────────────────
+    // Camera and Location Permissions
     var hasCameraPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
@@ -110,47 +123,41 @@ fun DbhScreen(
     }
 
     LaunchedEffect(Unit) {
-        if (!hasCameraPermission || !hasLocationPermission) permissionLauncher.launch(arrayOf(
-            Manifest.permission.CAMERA,
-            Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.ACCESS_COARSE_LOCATION
-        ))
-    }
-
-    // ── Live YOLO Detection Results ─────────────────────────────────────
-    val liveDetection by YoloTreeDetector.frameResult.collectAsState()
-    val trunkAlignment = if ((liveDetection?.treeBox?.confidence ?: 0f) >= 0.50f) {
-        TrunkAlignment.fromNormalizedCenter(liveDetection?.treeBox?.rect?.centerX())
-    } else TrunkAlignment.NO_TRUNK
-    var centeredFrameCount by remember { mutableIntStateOf(0) }
-    LaunchedEffect(liveDetection) {
-        centeredFrameCount = if (trunkAlignment == TrunkAlignment.CENTERED) {
-            (centeredFrameCount + 1).coerceAtMost(6)
-        } else {
-            0
-        }
-    }
-    val alignmentStable = trunkAlignment == TrunkAlignment.CENTERED && centeredFrameCount >= 4
-
-    var imageCapture: ImageCapture? by remember { mutableStateOf(null) }
-    var activeCameraProvider: ProcessCameraProvider? by remember { mutableStateOf(null) }
-    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            activeCameraProvider?.unbindAll()
-            analysisExecutor.shutdown()
-            imageCapture = null
+        SurveyLocationTracker.start(context)
+        if (!hasCameraPermission || !hasLocationPermission) {
+            permissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.CAMERA,
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
         }
     }
 
     LaunchedEffect(uiState) {
-        if (uiState == DbhUiState.RESULT) onResultReady()
+        if (uiState == DbhUiState.RESULT) {
+            onResultReady()
+        }
+    }
+
+    val liveYoloResult by YoloTreeDetector.frameResult.collectAsState()
+    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+
+    var imageCapture: ImageCapture? by remember { mutableStateOf(null) }
+    var activeCameraProvider: ProcessCameraProvider? by remember { mutableStateOf(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            activeCameraProvider?.unbindAll()
+            imageCapture = null
+            analysisExecutor.shutdown()
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(BgDeep)) {
 
-        // ── 1. Live Phone Camera Preview ────────────────────────────────
+        // ── 1. Fullscreen Phone Camera Preview with Real-Time YOLO Trunk Analysis ─────
         if (hasCameraPermission) {
             AndroidView(
                 factory = { ctx ->
@@ -159,35 +166,37 @@ fun DbhScreen(
                     cameraProviderFuture.addListener({
                         val cameraProvider = cameraProviderFuture.get()
                         activeCameraProvider = cameraProvider
-                        // Preview use case
+
+                        // Fast Preview use case
                         val preview = Preview.Builder().build().also {
                             it.setSurfaceProvider(previewView.surfaceProvider)
                         }
-                        // Capture use case
+
+                        // High-resolution Capture use case
                         val capture = ImageCapture.Builder()
                             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                             .build()
                         imageCapture = capture
 
-                        // ── Real-time ImageAnalysis use case ──────────────
+                        // Real-time YOLO Trunk Detection Analyzer (15-30 FPS)
                         val analyzer = ImageAnalysis.Builder()
                             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                             .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                             .build()
+
                         analyzer.setAnalyzer(analysisExecutor) { imageProxy ->
                             try {
                                 val bmp = imageProxy.toBitmap()
-                                    ?: imageProxy.toRgbaBitmap()
-                                if (bmp != null) {
-                                    // Rotate to upright orientation
-                                    val rotated = rotateBitmap(bmp, imageProxy.imageInfo.rotationDegrees.toFloat())
-                                    val focalPx = rotated.width * currentOptics.horizontalFocalRatio(
-                                        imageProxy.imageInfo.rotationDegrees
-                                    )
-                                    YoloTreeDetector.detect(rotated, currentDistance, focalPx)
-                                }
-                            } catch (e: Exception) {
-                                // Silently skip bad frames
+                                val deg = imageProxy.imageInfo.rotationDegrees.toFloat()
+                                val rotated = if (deg != 0f) {
+                                    val m = Matrix().apply { postRotate(deg) }
+                                    Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+                                } else bmp
+                                val previewW = previewView.width.takeIf { it > 0 } ?: 1080
+                                val fx = previewW * 0.85f
+                                val currentDist = measurementDistance ?: 1.5f
+                                YoloTreeDetector.detect(rotated, currentDist, fx)
+                            } catch (_: Exception) {
                             } finally {
                                 imageProxy.close()
                             }
@@ -212,398 +221,730 @@ fun DbhScreen(
                 modifier = Modifier.fillMaxSize()
             )
         } else {
-            // Permission required state
+            // Camera Permission Needed (Glass Card)
             Box(
                 modifier = Modifier.fillMaxSize().background(BgDeep).padding(24.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(Icons.Default.CameraAlt, contentDescription = null, tint = ForestTeal, modifier = Modifier.size(64.dp))
-                    Spacer(Modifier.height(16.dp))
-                    Text("Camera Access Required", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(8.dp))
-                    Text("Kinetics TreeGrid needs camera access to capture tree trunk images and compute DBH.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                    Spacer(Modifier.height(20.dp))
-                    Button(
-                        onClick = { permissionLauncher.launch(arrayOf(
-                            Manifest.permission.CAMERA,
-                            Manifest.permission.ACCESS_FINE_LOCATION,
-                            Manifest.permission.ACCESS_COARSE_LOCATION
-                        )) },
-                        colors = ButtonDefaults.buttonColors(containerColor = ForestTeal, contentColor = BgDeep)
-                    ) { Text("Enable Phone Camera", fontWeight = FontWeight.Bold) }
-                }
-            }
-        }
-
-        // ── 2. Real-Time Detection Overlay Canvas ────────────────────────
-        // Shows live bounding boxes from YoloTreeDetector on every frame
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            val det = liveDetection
-
-            if (det != null && hasCameraPermission) {
-
-                val alignmentColor = if (alignmentStable) SensorGreen else SensorAmber
-                drawLine(
-                    color = alignmentColor.copy(alpha = 0.85f),
-                    start = Offset(w / 2f, h * 0.18f),
-                    end = Offset(w / 2f, h * 0.78f),
-                    strokeWidth = if (alignmentStable) 4f else 2f,
-                    pathEffect = if (alignmentStable) null else PathEffect.dashPathEffect(floatArrayOf(12f, 8f))
-                )
-
-                // ── STAGE 1: Trunk Box ─────────────────────────────────
-                val treeBox = det.treeBox
-                if (treeBox != null) {
-                    val color = Color(YoloTreeDetector.ClassLabel.TREE_TRUNK.colorHex)
-                    val rx = treeBox.rect.left * w
-                    val ry = treeBox.rect.top * h
-                    val rw = treeBox.rect.width() * w
-                    val rh = treeBox.rect.height() * h
-
-                    // Live instance-style highlight: the brown fill identifies
-                    // the selected trunk while the outline keeps it visible over bark.
-                    val trunkPath = Path().apply {
-                        val points = treeBox.contourPolyline
-                        if (points.size > 2) {
-                            moveTo(points.first().x * w, points.first().y * h)
-                            points.drop(1).forEach { lineTo(it.x * w, it.y * h) }
-                            close()
-                        } else {
-                            addRect(Rect(rx, ry, rx + rw, ry + rh))
-                        }
-                    }
-                    drawPath(trunkPath, color = Color.Black.copy(alpha = 0.40f), style = Stroke(9f))
-                    drawPath(trunkPath, color = color.copy(alpha = 0.30f))
-                    drawPath(trunkPath, color = color, style = Stroke(5f))
-
-                    // DBH caliper band at keypoint[1]
-                    val dbhKp = treeBox.keypoints.getOrNull(1)
-                    if (dbhKp != null) {
-                        val dbhY = dbhKp.y * h
-                        val edgeHalfHeight = 26f
-                        drawLine(color, Offset(rx, dbhY - edgeHalfHeight), Offset(rx, dbhY + edgeHalfHeight), 4f)
-                        drawLine(color, Offset(rx + rw, dbhY - edgeHalfHeight), Offset(rx + rw, dbhY + edgeHalfHeight), 4f)
-                        drawLine(SensorAmber, Offset(rx, dbhY), Offset(rx + rw, dbhY), 3f)
-                        drawCircle(Color.White, radius = 4f, center = Offset((rx + rx + rw) / 2f, dbhY))
-                    }
-
-                    val trunkCenterX = treeBox.rect.centerX() * w
-                    drawLine(
-                        color = alignmentColor,
-                        start = Offset(trunkCenterX, h * 0.52f),
-                        end = Offset(w / 2f, h * 0.52f),
-                        strokeWidth = 5f
-                    )
-                    drawCircle(alignmentColor, radius = 8f, center = Offset(trunkCenterX, h * 0.52f))
-                }
-
-                // ── STAGE 2: Branch Box (nested inside trunk box) ─────
-                val branchBox = det.branchBox
-                if (branchBox != null && AppSettings.showAdvancedOverlay) {
-                    val bColor = Color(YoloTreeDetector.ClassLabel.MAIN_BRANCH.colorHex)
-                    val bx = branchBox.rect.left * w
-                    val by_ = branchBox.rect.top * h
-                    val bw = branchBox.rect.width() * w
-                    val bh_ = branchBox.rect.height() * h
-
-                    drawRect(bColor.copy(alpha = 0.15f), topLeft = Offset(bx, by_), size = Size(bw, bh_))
-                    drawRect(bColor, topLeft = Offset(bx, by_), size = Size(bw, bh_), style = Stroke(2.2f))
-
-                    branchBox.contourPolyline.takeIf { it.size > 2 }?.let { pts ->
-                        val poly = Path()
-                        poly.moveTo(pts[0].x * w, pts[0].y * h)
-                        pts.drop(1).forEach { p -> poly.lineTo(p.x * w, p.y * h) }
-                        poly.close()
-                        drawPath(poly, color = bColor.copy(alpha = 0.60f), style = Stroke(1.8f))
-                    }
-
-                    branchBox.keypoints.forEach { kp ->
-                        drawCircle(bColor, radius = 7f, center = Offset(kp.x * w, kp.y * h))
-                        drawCircle(Color.White, radius = 3f, center = Offset(kp.x * w, kp.y * h))
-                    }
-                }
-
-                // ── Live DBH readout (if trunk detected) ───────────────
-                val diam = det.trunkDiameter
-                if (diam != null && treeBox != null && AppSettings.showAdvancedOverlay) {
-                    val labelX = treeBox.rect.left * w + 8f
-                    val labelY = treeBox.rect.top * h - 4f
-                    // DBH label tag background
-                    drawRect(
-                        Color(0xCC000000),
-                        topLeft = Offset(labelX - 4f, labelY - 18f),
-                        size = Size(140f, 22f)
-                    )
-                }
-            } else if (hasCameraPermission) {
-                // Static framing guide while waiting for first detection
-                StaticFramingGuide(w, h, ForestTeal.copy(alpha = 0.55f))
-            }
-        }
-
-        // ── 3. Detection HUD chip row ────────────────────────────────────
-        if (hasCameraPermission && liveDetection != null) {
-            val det = liveDetection!!
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 68.dp, start = 16.dp, end = 16.dp)
-                    .fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                DetectionChip(
-                    label = "TRUNK",
-                    value = det.treeBox?.let { "DETECTED ${(it.confidence * 100).toInt()}%" } ?: "SEARCHING",
-                    color = Color(YoloTreeDetector.ClassLabel.TREE_TRUNK.colorHex)
-                )
-                DetectionChip(
-                    label = "ALIGN",
-                    value = when (trunkAlignment) {
-                        TrunkAlignment.MOVE_LEFT -> "← LEFT"
-                        TrunkAlignment.MOVE_RIGHT -> "RIGHT →"
-                        TrunkAlignment.CENTERED -> if (alignmentStable) "LOCKED" else "HOLD"
-                        TrunkAlignment.NO_TRUNK -> "—"
-                    },
-                    color = if (alignmentStable) SensorGreen else SensorAmber
-                )
-                if (measurementDistance != null) det.trunkDiameter?.let { d ->
-                    DetectionChip(
-                        label = "DBH LIVE",
-                        value = "${"%.1f".format(d.diameterCylinderCm)} cm",
-                        color = SensorAmber
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                if (AppSettings.showAdvancedOverlay) DetectionChip(
-                    label = "FPS",
-                    value = "${det.fps.toInt()}",
-                    color = SensorGreen
-                )
-            }
-        }
-
-        // ── 4. Top bar ──────────────────────────────────────────────────
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .background(BgDeep)
-                .padding(horizontal = 8.dp, vertical = 8.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextPrimary)
-                }
-                Text(
-                    "DBH  ·  Live Detection",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
-        // ── 5. Bottom HUD panel ──────────────────────────────────────────
-        if (hasCameraPermission && uiState != DbhUiState.CAPTURING && uiState != DbhUiState.PROCESSING) {
-            val direction = when (trunkAlignment) {
-                TrunkAlignment.MOVE_LEFT -> "←"
-                TrunkAlignment.MOVE_RIGHT -> "→"
-                TrunkAlignment.CENTERED -> if (alignmentStable) "✓" else "◎"
-                TrunkAlignment.NO_TRUNK -> "◎"
-            }
-            val instruction = when (trunkAlignment) {
-                TrunkAlignment.MOVE_LEFT -> "Move camera left"
-                TrunkAlignment.MOVE_RIGHT -> "Move camera right"
-                TrunkAlignment.CENTERED -> "Tree centred — hold steady"
-                TrunkAlignment.NO_TRUNK -> "Point at one clear trunk"
-            }
-            val tint = if (alignmentStable) SensorGreen else TextPrimary
-            Surface(
-                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding()
-                    .padding(top = 132.dp, start = 20.dp, end = 20.dp),
-                color = BgDeep.copy(alpha = 0.86f),
-                shape = MaterialTheme.shapes.large
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(direction, fontSize = 32.sp, color = tint)
-                    Column {
-                        Text(instruction, color = tint, fontWeight = FontWeight.Bold)
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.fillMaxWidth().padding(12.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.CameraAlt,
+                            contentDescription = null,
+                            tint = NeonGreen,
+                            modifier = Modifier.size(56.dp)
+                        )
+                        Spacer(Modifier.height(14.dp))
                         Text(
-                            if (alignmentStable) "Aligned with the centre guide" else "Bring the trunk onto the middle line",
-                            color = TextSecondary, style = MaterialTheme.typography.bodySmall
+                            "Camera Access Required",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "TreeGrid needs camera access to capture tree trunks and calculate diameter (DBH).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                        Spacer(Modifier.height(20.dp))
+                        GlassButton(
+                            text = "Enable Camera",
+                            onClick = {
+                                permissionLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.CAMERA,
+                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                        Manifest.permission.ACCESS_COARSE_LOCATION
+                                    )
+                                )
+                            },
+                            accentColor = NeonGreen
                         )
                     }
                 }
             }
         }
 
+        // ── 2. Dynamic AR DBH Caliper & Holographic Cylinder Viewfinder ───
+        if (hasCameraPermission) {
+            val infiniteTransition = androidx.compose.animation.core.rememberInfiniteTransition(label = "arDbhAnimation")
+
+            // Vertical scanning laser beam
+            val scanPhase by infiniteTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                    animation = androidx.compose.animation.core.tween(2400, easing = androidx.compose.animation.core.LinearEasing),
+                    repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+                ),
+                label = "scanPhase"
+            )
+
+            // Pulsing caliper expansion
+            val caliperPulse by infiniteTransition.animateFloat(
+                initialValue = 0.95f,
+                targetValue = 1.05f,
+                animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                    animation = androidx.compose.animation.core.tween(1200, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                    repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+                ),
+                label = "caliperPulse"
+            )
+
+            // Scanning laser opacity
+            val scanAlpha by infiniteTransition.animateFloat(
+                initialValue = 0.40f,
+                targetValue = 0.85f,
+                animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                    animation = androidx.compose.animation.core.tween(1000, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                    repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+                ),
+                label = "scanAlpha"
+            )
+
+            val isManualCentering = captureSource == DbhCaptureSource.TREEPOD
+            val isPodLevelAndSteady = isPodConnected && !telemetry.isStale && telemetry.rangeValid &&
+                telemetry.motionBelowThreshold &&
+                kotlin.math.abs(telemetry.pitchDeg) <= 12f && kotlin.math.abs(telemetry.rollDeg) <= 8f
+
+            val detectedTrunk = liveYoloResult?.treeBox
+            val trunkRect = detectedTrunk?.rect
+            val hasTrunk = trunkRect != null && detectedTrunk.confidence > 0.30f
+            val confPct = ((detectedTrunk?.confidence ?: 0f) * 100).toInt()
+            val estDbh = liveYoloResult?.trunkDiameter?.diameterCylinderCm ?: 0f
+
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+
+                // Trunk ROI Bounding Region
+                // In Manual Centering mode (ESP32), center framing is fixed at optical boresight.
+                // In Phone Auto-Detect mode, snaps dynamically to YOLO detection.
+                val left = if (isManualCentering) w * 0.26f else if (hasTrunk) (trunkRect!!.left * w).coerceIn(0f, w - 30f) else w * 0.20f
+                val right = if (isManualCentering) w * 0.74f else if (hasTrunk) (trunkRect!!.right * w).coerceIn(left + 30f, w) else w * 0.80f
+                val top = if (isManualCentering) h * 0.16f else if (hasTrunk) (trunkRect!!.top * h).coerceIn(0f, h - 30f) else h * 0.20f
+                val bottom = if (isManualCentering) h * 0.74f else if (hasTrunk) (trunkRect!!.bottom * h).coerceIn(top + 30f, h) else h * 0.70f
+                val cy = h * 0.45f // 1.3 m Breast Height Elevation Plane
+
+                val isCentered = if (isManualCentering) isPodLevelAndSteady else kotlin.math.abs((left + right) / 2f - w / 2f) < w * 0.14f
+                val highlightColor = if (isManualCentering) {
+                    if (isPodLevelAndSteady) NeonGreen else NeonAmber
+                } else {
+                    if (hasTrunk && isCentered) NeonGreen else if (hasTrunk) NeonCyan else NeonGreen.copy(alpha = 0.85f)
+                }
+
+                // If real-time trunk is detected in phone mode, draw glowing bounding overlay
+                if (hasTrunk && !isManualCentering) {
+                    drawRect(
+                        color = highlightColor.copy(alpha = 0.18f),
+                        topLeft = Offset(left, top),
+                        size = androidx.compose.ui.geometry.Size(right - left, bottom - top)
+                    )
+                    drawRect(
+                        color = highlightColor,
+                        topLeft = Offset(left, top),
+                        size = androidx.compose.ui.geometry.Size(right - left, bottom - top),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5f)
+                    )
+                } else if (isManualCentering) {
+                    // Manual Centering Framing Zone (Subtle tint to guide tree trunk alignment)
+                    drawRect(
+                        color = highlightColor.copy(alpha = 0.08f),
+                        topLeft = Offset(left, top),
+                        size = androidx.compose.ui.geometry.Size(right - left, bottom - top)
+                    )
+                    drawRect(
+                        color = highlightColor.copy(alpha = 0.4f),
+                        topLeft = Offset(left, top),
+                        size = androidx.compose.ui.geometry.Size(right - left, bottom - top),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(
+                            width = 1.5f,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f))
+                        )
+                    )
+                }
+
+                // 1. Futuristic Corner Targeting Brackets
+                val bracketLen = if (isManualCentering) 44f else 36f
+                val bracketColor = highlightColor.copy(alpha = if (isManualCentering) 0.95f else 0.85f)
+                val strokeW = if (isManualCentering) 3.5f else 3f
+
+                // Top-Left
+                drawLine(bracketColor, Offset(left, top), Offset(left + bracketLen, top), strokeW)
+                drawLine(bracketColor, Offset(left, top), Offset(left, top + bracketLen), strokeW)
+                // Top-Right
+                drawLine(bracketColor, Offset(right, top), Offset(right - bracketLen, top), strokeW)
+                drawLine(bracketColor, Offset(right, top), Offset(right, top + bracketLen), strokeW)
+                // Bottom-Left
+                drawLine(bracketColor, Offset(left, bottom), Offset(left + bracketLen, bottom), strokeW)
+                drawLine(bracketColor, Offset(left, bottom), Offset(left, bottom - bracketLen), strokeW)
+                // Bottom-Right
+                drawLine(bracketColor, Offset(right, bottom), Offset(right - bracketLen, bottom), strokeW)
+                drawLine(bracketColor, Offset(right, bottom), Offset(right, bottom - bracketLen), strokeW)
+
+                // 2. Central Alignment Guide (Primary vertical axis for manual alignment)
+                drawLine(
+                    color = highlightColor.copy(alpha = if (isManualCentering) 0.75f else 0.35f),
+                    start = Offset(w / 2f, top),
+                    end = Offset(w / 2f, bottom),
+                    strokeWidth = if (isManualCentering) 2.5f else 1.5f,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f))
+                )
+
+                // 3. Dynamic Laser Scanning Plane
+                val scanY = top + (bottom - top) * scanPhase
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            highlightColor.copy(alpha = scanAlpha * 0.3f),
+                            highlightColor.copy(alpha = scanAlpha),
+                            highlightColor.copy(alpha = scanAlpha * 0.3f),
+                            Color.Transparent
+                        )
+                    ),
+                    start = Offset(left - 20f, scanY),
+                    end = Offset(right + 20f, scanY),
+                    strokeWidth = 3f
+                )
+
+                // 4. Breast Height (1.3 m) Holographic Caliper Band
+                val caliperWidth = if (isManualCentering) (right - left) else if (hasTrunk) (right - left) else (right - left) * 0.85f * caliperPulse
+                val caliperLeft = if (isManualCentering) left else if (hasTrunk) left else (w - caliperWidth) / 2f
+                val caliperRight = if (isManualCentering) right else if (hasTrunk) right else (w + caliperWidth) / 2f
+
+                // Caliper horizontal bar
+                drawLine(
+                    color = highlightColor,
+                    start = Offset(caliperLeft, cy),
+                    end = Offset(caliperRight, cy),
+                    strokeWidth = 3f
+                )
+
+                // Caliper left/right jaws (vertical tick marks)
+                val jawHeight = 32f
+                drawLine(highlightColor, Offset(caliperLeft, cy - jawHeight), Offset(caliperLeft, cy + jawHeight), strokeWidth = 4f)
+                drawLine(highlightColor, Offset(caliperRight, cy - jawHeight), Offset(caliperRight, cy + jawHeight), strokeWidth = 4f)
+
+                // Holographic cylinder perspective slice (perspective ellipse at breast height)
+                drawOval(
+                    color = highlightColor.copy(alpha = 0.22f),
+                    topLeft = Offset(caliperLeft, cy - 20f),
+                    size = androidx.compose.ui.geometry.Size(caliperWidth, 40f),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                        width = 1.5f,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f))
+                    )
+                )
+
+                // Central Crosshair Target
+                drawCircle(if (isCentered) NeonGreen else highlightColor, radius = 4f, center = Offset(w / 2f, cy))
+                drawCircle(
+                    (if (isCentered) NeonGreen else highlightColor).copy(alpha = 0.4f),
+                    radius = 14f,
+                    center = Offset(w / 2f, cy),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(1.5f)
+                )
+            }
+
+            // Live AR HUD Chip Floating over Viewfinder
+            val isCenteredFlag = if (isManualCentering) {
+                isPodLevelAndSteady
+            } else if (hasTrunk) {
+                val b = trunkRect!!
+                kotlin.math.abs(b.centerX() - 0.5f) < 0.14f
+            } else false
+
+            val hudText = when {
+                isManualCentering && !isPodConnected -> "ESP32 CAM: CONNECT TREEPOD VIA WI-FI / USB"
+                isManualCentering && !telemetry.rangeValid -> "ESP32 CAM: AIM LIDAR AT TRUNK (RANGE NEEDED)"
+                isManualCentering && !telemetry.motionBelowThreshold -> "ESP32 CAM: HOLD TREEPOD STEADY"
+                isManualCentering && kotlin.math.abs(telemetry.pitchDeg) > 12f ->
+                    "LEVEL PITCH: ${String.format(Locale.US, "%+.1f°", telemetry.pitchDeg)} (MAX ±12°)"
+                isManualCentering && kotlin.math.abs(telemetry.rollDeg) > 8f ->
+                    "LEVEL ROLL: ${String.format(Locale.US, "%+.1f°", telemetry.rollDeg)} (MAX ±8°)"
+                isManualCentering -> "🎯 MANUAL CENTERING: KEEP TRUNK IN CENTER RETICLE · READY"
+                hasTrunk && isCenteredFlag -> "✓ AI TRUNK LOCKED ($confPct%) · LIVE DBH: ~${String.format(Locale.US, "%.1f", estDbh)} cm"
+                hasTrunk -> "● TRUNK DETECTED ($confPct%) · CENTER TO LOCK · DBH ~${String.format(Locale.US, "%.1f", estDbh)} cm"
+                else -> "AR 1.3m DBH SCANNER · SCANNING FOR TRUNK..."
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .offset(y = (-110).dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xD0071813),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isCenteredFlag) NeonGreen.copy(alpha = 0.85f)
+                        else if (isManualCentering) NeonAmber.copy(alpha = 0.8f)
+                        else if (hasTrunk) NeonCyan.copy(alpha = 0.7f)
+                        else NeonGreen.copy(alpha = 0.4f)
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(if (isCenteredFlag) NeonGreen else if (isManualCentering) NeonAmber else if (hasTrunk) NeonCyan else NeonAmber)
+                        )
+                        Text(
+                            hudText,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isCenteredFlag) NeonGreen else if (isManualCentering) NeonAmber else if (hasTrunk) NeonCyan else TextPrimary,
+                            letterSpacing = 0.5.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        // ── 3. Top Glass Bar ─────────────────────────────────────────
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                backgroundColor = Color(0x35081A14),
+                borderColor = Color(0x40FFFFFF)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GlassIconButton(
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        onClick = onBack,
+                        size = 38.dp
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "DBH Measurement",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
+                        Text(
+                            if (isPodConnected) "TreePod Telemetry Active" else "Phone Camera Field Mode",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isPodConnected) NeonGreen else NeonCyan,
+                            fontSize = 11.sp
+                        )
+                    }
+                    GlassBadge(
+                        text = if (isPodConnected) "POD LINKED" else "PHONE",
+                        color = if (isPodConnected) NeonGreen else NeonCyan
+                    )
+                }
+            }
+        }
+
+        // ── 4. Bottom Glass Deck & Shutter Control ──────────────────
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .background(BgDeep)
-                .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            CaptureLocationStatus(viewModel)
-            TelemetryRow(telemetry)
-            Spacer(Modifier.height(10.dp))
-
-            OutlinedTextField(
-                value = distanceText,
-                onValueChange = { value ->
-                    if (value.length <= 5 && value.all { it.isDigit() || it == '.' }) {
-                        distanceWasEdited = true
-                        distanceText = value
-                    }
-                },
-                modifier = Modifier.width(210.dp),
-                enabled = uiState != DbhUiState.CAPTURING && uiState != DbhUiState.PROCESSING,
-                singleLine = true,
-                label = { Text("Lens-to-bark distance") },
-                placeholder = { Text("e.g. 3.50") },
-                suffix = { Text("m") },
-                isError = distanceText.isNotEmpty() && measurementDistance == null,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = ForestTeal,
-                    focusedLabelColor = ForestTeal,
-                    cursorColor = ForestTeal
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = captureSource == DbhCaptureSource.PHONE,
+                    onClick = { captureSource = DbhCaptureSource.PHONE },
+                    label = { Text("Phone camera") },
+                    leadingIcon = { Icon(Icons.Default.PhoneAndroid, null, Modifier.size(18.dp)) },
+                    modifier = Modifier.weight(1f)
                 )
-            )
-            Text(
-                if (phoneOptics.isCalibrated) "Phone camera intrinsics detected" else "Camera optics estimated - calibrate for field accuracy",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (phoneOptics.isCalibrated) SensorGreen else SensorAmber
-            )
-            Spacer(Modifier.height(10.dp))
-
-            val guidanceText = when {
-                uiState == DbhUiState.CAPTURING  -> "Capturing phone camera shot…"
-                uiState == DbhUiState.PROCESSING -> "Detecting trunk and refining boundaries…"
-                uiState == DbhUiState.ERROR      -> errorMessage ?: "Measurement failed - retake"
-                !hasCameraPermission             -> "Camera permission needed"
-                measurementDistance == null      -> "Enter the measured distance to the trunk"
-                trunkAlignment == TrunkAlignment.MOVE_LEFT -> "← Move camera left"
-                trunkAlignment == TrunkAlignment.MOVE_RIGHT -> "Move camera right →"
-                trunkAlignment == TrunkAlignment.CENTERED && !alignmentStable -> "Centered - hold steady…"
-                trunkAlignment == TrunkAlignment.CENTERED -> "Centered and locked - tap to measure"
-                else -> "Align one trunk at 1.3 m height"
+                FilterChip(
+                    selected = captureSource == DbhCaptureSource.TREEPOD,
+                    onClick = { captureSource = DbhCaptureSource.TREEPOD },
+                    enabled = isPodConnected,
+                    label = { Text("ESP camera") },
+                    leadingIcon = { Icon(Icons.Default.CameraAlt, null, Modifier.size(18.dp)) },
+                    modifier = Modifier.weight(1f)
+                )
             }
-            val guidanceColor = when {
-                uiState == DbhUiState.CAPTURING || uiState == DbhUiState.PROCESSING -> SensorAmber
-                uiState == DbhUiState.ERROR                                          -> SensorRed
-                !hasCameraPermission                                                -> SensorRed
-                alignmentStable                                                     -> SensorGreen
-                liveDetection?.treeBox != null                                      -> SensorAmber
-                else                                                                -> TextSecondary
-            }
-            Text(guidanceText, style = MaterialTheme.typography.titleMedium, color = guidanceColor, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(18.dp))
 
-            // Capture trigger button
-            val canTrigger = hasCameraPermission &&
-                (uiState == DbhUiState.GUIDANCE || uiState == DbhUiState.ERROR) &&
-                measurementDistance != null && alignmentStable && liveDetection?.treeBox != null
+            // Location status pill
+            CaptureLocationStatus(viewModel)
+
+            // Real-Time Sensor Telemetry Card (Glassmorphism)
+            if (activeSensorDistance != null || isPodConnected) {
+                val displayDistance = activeSensorDistance ?: telemetry.rangeM
+                GlassCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    borderColor = NeonGreen.copy(alpha = 0.5f),
+                    backgroundColor = Color(0x380A2218)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(NeonGreen)
+                            )
+                            Text(
+                                "LIVE TREEPOD SENSOR (AUTOMATIC)",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Black,
+                                color = NeonGreen,
+                                letterSpacing = 1.sp
+                            )
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            Text(
+                                if (displayDistance > 0f) String.format(Locale.US, "%.2f", displayDistance) else "--.--",
+                                fontSize = 36.sp,
+                                fontWeight = FontWeight.Black,
+                                fontFamily = FontFamily.Monospace,
+                                color = NeonGreen
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "m (slant)",
+                                fontSize = 13.sp,
+                                color = TextSecondary,
+                                modifier = Modifier.padding(bottom = 6.dp)
+                            )
+                        }
+                        Text(
+                            String.format(
+                                Locale.US,
+                                "Raw PONO: %.2fm · Pitch: %+.1f° · Roll: %+.1f°",
+                                sensorSlantM,
+                                telemetry.pitchDeg,
+                                telemetry.rollDeg
+                            ),
+                            fontSize = 11.sp,
+                            color = TextSecondary
+                        )
+                    }
+                }
+            } else {
+                // Manual Distance Input Card (Glassmorphism)
+                GlassCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    borderColor = NeonCyan.copy(alpha = 0.4f),
+                    backgroundColor = Color(0x38071813)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            "ENTER DISTANCE TO TRUNK",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = NeonCyan,
+                            letterSpacing = 1.sp
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = manualDistanceText,
+                            onValueChange = { value ->
+                                if (value.length <= 5 && value.all { it.isDigit() || it == '.' }) {
+                                    manualDistanceText = value
+                                }
+                            },
+                            modifier = Modifier.width(220.dp),
+                            enabled = uiState != DbhUiState.CAPTURING && uiState != DbhUiState.PROCESSING,
+                            singleLine = true,
+                            label = { Text("Distance (m)", color = TextSecondary) },
+                            placeholder = { Text("e.g. 3.50", color = TextSecondary.copy(alpha = 0.5f)) },
+                            suffix = { Text("m", color = TextSecondary) },
+                            isError = manualDistanceText.isNotEmpty() && measurementDistance == null,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = NeonCyan,
+                                unfocusedBorderColor = OutlineSoft,
+                                focusedLabelColor = NeonCyan,
+                                cursorColor = NeonCyan,
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary
+                            )
+                        )
+                    }
+                }
+            }
+
+            // Compact Telemetry Info Strip
+            if (isPodConnected) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    GlassCard(modifier = Modifier.weight(1f), backgroundColor = Color(0x20142A22)) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                        ) {
+                            Text("QUALITY", fontSize = 8.sp, color = TextSecondary)
+                            Text(
+                                if (telemetry.rangeQuality > 0) String.format(Locale.US, "%.0f%%", telemetry.rangeQuality * 100) else "—",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = NeonGreen
+                            )
+                        }
+                    }
+                    GlassCard(modifier = Modifier.weight(1f), backgroundColor = Color(0x20142A22)) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                        ) {
+                            Text("STABILITY", fontSize = 8.sp, color = TextSecondary)
+                            Text(
+                                if (telemetry.motionBelowThreshold) "STEADY" else "MOVING",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (telemetry.motionBelowThreshold) NeonGreen else NeonAmber
+                            )
+                        }
+                    }
+                    GlassCard(modifier = Modifier.weight(1f), backgroundColor = Color(0x20142A22)) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                        ) {
+                            Text("BATTERY", fontSize = 8.sp, color = TextSecondary)
+                            Text(
+                                if (telemetry.batteryPercent > 0) "${telemetry.batteryPercent}%" else "—",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Error notice
+            if (errorMessage != null && uiState == DbhUiState.ERROR) {
+                Text(
+                    errorMessage!!,
+                    color = SensorRed,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            // ── Glass Shutter Button ─────────────────────────────────
+            val guideTrunk = liveYoloResult?.treeBox
+            val previewCentered = guideTrunk != null &&
+                guideTrunk.confidence >= 0.45f &&
+                kotlin.math.abs(guideTrunk.rect.centerX() - 0.5f) <= 0.12f
+            val canTrigger = if (captureSource == DbhCaptureSource.TREEPOD) {
+                isPodConnected && (uiState == DbhUiState.GUIDANCE || uiState == DbhUiState.ERROR)
+            } else {
+                hasCameraPermission && previewCentered && (uiState == DbhUiState.GUIDANCE || uiState == DbhUiState.ERROR) && measurementDistance != null
+            }
+
             Box(
                 modifier = Modifier
-                    .size(78.dp)
+                    .size(86.dp)
                     .clip(CircleShape)
                     .background(
-                        if (canTrigger && liveDetection?.treeBox != null)
-                            Brush.linearGradient(listOf(ForestTeal, ForestTeal))
-                        else if (canTrigger)
-                            Brush.linearGradient(listOf(ForestTeal, ForestTeal))
-                        else
-                            Brush.linearGradient(listOf(OutlineSoft, OutlineBright))
+                        Brush.radialGradient(
+                            colors = if (canTrigger) listOf(
+                                NeonGreen.copy(alpha = 0.28f),
+                                Color(0x1800FF88),
+                                Color(0x0500FF88)
+                            ) else listOf(
+                                Color(0x20FFFFFF),
+                                Color(0x08FFFFFF)
+                            )
+                        )
                     )
-                    .then(
-                        if (canTrigger) Modifier.border(2.dp, SensorGreen.copy(alpha = 0.6f), CircleShape)
-                        else Modifier
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                IconButton(
-                    onClick = {
-                        val capture = imageCapture
-                        val trunk = liveDetection?.treeBox
+                    .border(
+                        width = 2.5.dp,
+                        brush = Brush.verticalGradient(
+                            colors = if (canTrigger) listOf(
+                                NeonGreen,
+                                NeonCyan.copy(alpha = 0.6f)
+                            ) else listOf(
+                                Color(0x40FFFFFF),
+                                Color(0x15FFFFFF)
+                            )
+                        ),
+                        shape = CircleShape
+                    )
+                    .clickable(enabled = canTrigger) {
+                        if (captureSource == DbhCaptureSource.TREEPOD) {
+                            viewModel.onTrigger(null)
+                            return@clickable
+                        }
                         val distance = measurementDistance
-                        if (capture != null && trunk != null && distance != null && alignmentStable) {
-                            viewModel.onPhoneCaptureStarted()
-                            capture.takePicture(
-                                ContextCompat.getMainExecutor(context),
-                                object : ImageCapture.OnImageCapturedCallback() {
-                                    override fun onCaptureSuccess(image: ImageProxy) {
-                                        val rotationDegrees = image.imageInfo.rotationDegrees
-                                        val bytes = normalizeCapturedJpeg(image)
-                                        val focalRatio = currentOptics.horizontalFocalRatio(rotationDegrees)
-                                        image.close()
-                                        if (bytes == null) {
-                                            viewModel.onPhoneCameraError("Could not decode the captured phone image")
-                                        } else {
-                                            viewModel.onPhoneCameraCaptured(
-                                                bytes,
-                                                distance,
-                                                focalRatio,
-                                                android.graphics.RectF(trunk.rect),
-                                                currentOptics.isCalibrated
+                        if (distance != null) {
+                            val capture = imageCapture
+                            if (capture != null) {
+                                viewModel.onPhoneCaptureStarted()
+                                capture.takePicture(
+                                    ContextCompat.getMainExecutor(context),
+                                    object : ImageCapture.OnImageCapturedCallback() {
+                                        override fun onCaptureSuccess(image: ImageProxy) {
+                                            val rotationDegrees = image.imageInfo.rotationDegrees
+                                            val bytes = normalizeCapturedJpeg(image)
+                                            val focalRatio = currentOptics.horizontalFocalRatio(rotationDegrees)
+                                            val trunkRect = liveYoloResult?.treeBox?.rect
+                                            image.close()
+                                            if (bytes == null) {
+                                                viewModel.onPhoneCameraError("Could not decode the captured image")
+                                            } else {
+                                                viewModel.onPhoneCameraCaptured(
+                                                    jpegBytes = bytes,
+                                                    rangeM = distance,
+                                                    focalLengthRatio = focalRatio,
+                                                    trunkBounds = trunkRect,
+                                                    cameraIntrinsicsAvailable = currentOptics.isCalibrated
+                                                )
+                                            }
+                                        }
+
+                                        override fun onError(exception: ImageCaptureException) {
+                                            viewModel.onPhoneCameraError(
+                                                exception.message ?: "Camera capture failed"
                                             )
                                         }
                                     }
-                                    override fun onError(exception: ImageCaptureException) {
-                                        viewModel.onPhoneCameraError(
-                                            exception.message ?: "Phone camera capture failed"
-                                        )
-                                    }
-                                }
-                            )
-                        } else {
-                            viewModel.onPhoneCameraError("Center the detected trunk, hold steady, and enter its distance")
+                                )
+                            } else {
+                                viewModel.onPhoneCameraError("Camera is not ready")
+                            }
                         }
                     },
-                    enabled = canTrigger,
-                    modifier = Modifier.size(78.dp)
-                ) {
-                    Icon(Icons.Default.Camera, "Trigger", tint = BgDeep, modifier = Modifier.size(36.dp))
-                }
-            }
-        }
-
-        // ── Processing overlay ───────────────────────────────────────────
-        if (uiState == DbhUiState.PROCESSING || uiState == DbhUiState.CAPTURING) {
-            Box(
-                modifier = Modifier.fillMaxSize().background(BgDeep.copy(alpha = 0.75f)),
                 contentAlignment = Alignment.Center
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(color = ForestTeal, modifier = Modifier.size(54.dp), strokeWidth = 3.5.dp)
-                    Spacer(Modifier.height(18.dp))
-                    Text(
-                        if (uiState == DbhUiState.CAPTURING) "Capturing Frame…" else "Detecting Trunk and Refining Edges…",
-                        color = TextPrimary, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold
+                // Inner button core
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (canTrigger) Brush.linearGradient(
+                                listOf(NeonGreen.copy(alpha = 0.85f), ForestTeal)
+                            ) else Brush.linearGradient(
+                                listOf(Color(0x30FFFFFF), Color(0x15FFFFFF))
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (captureSource == DbhCaptureSource.TREEPOD) Icons.Default.CameraAlt else Icons.Default.PhoneAndroid,
+                        contentDescription = "Capture Trunk",
+                        tint = if (canTrigger) BgDeep else TextSecondary,
+                        modifier = Modifier.size(32.dp)
                     )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "Phone intrinsics · Sobel gradients · IQR rejection",
-                        color = TextSecondary, style = MaterialTheme.typography.bodySmall
-                    )
+                }
+            }
+
+            Text(
+                when {
+                    captureSource == DbhCaptureSource.TREEPOD && canTrigger -> "Trunk centered manually · Tap to capture with ESP camera"
+                    captureSource == DbhCaptureSource.TREEPOD && !isPodConnected -> "Connect TreePod via Wi-Fi/USB to enable ESP camera"
+                    captureSource == DbhCaptureSource.TREEPOD && !telemetry.rangeValid -> "Aim TreePod LiDAR at trunk (valid distance required)"
+                    captureSource == DbhCaptureSource.TREEPOD && !telemetry.motionBelowThreshold -> "Hold TreePod steady to capture"
+                    captureSource == DbhCaptureSource.TREEPOD && kotlin.math.abs(telemetry.pitchDeg) > 12f ->
+                        "Level TreePod pitch: ${String.format(Locale.US, "%+.1f°", telemetry.pitchDeg)} (limit ±12°)"
+                    captureSource == DbhCaptureSource.TREEPOD && kotlin.math.abs(telemetry.rollDeg) > 8f ->
+                        "Level TreePod roll: ${String.format(Locale.US, "%+.1f°", telemetry.rollDeg)} (limit ±8°)"
+                    canTrigger -> "Phone guide ready · tap to capture and calculate DBH"
+                    !previewCentered -> "Center one clear trunk inside the guide"
+                    else -> "Provide distance to enable capture"
+                },
+                fontSize = 11.sp,
+                color = if (canTrigger) TextPrimary else TextSecondary
+            )
+        }
+
+        // ── 5. Processing Glass Overlay ──────────────────────────────
+        AnimatedVisibility(
+            visible = uiState == DbhUiState.PROCESSING || uiState == DbhUiState.CAPTURING,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xCC07120E)),
+                contentAlignment = Alignment.Center
+            ) {
+                GlassCard(
+                    modifier = Modifier
+                        .fillMaxWidth(0.85f)
+                        .padding(24.dp),
+                    borderColor = NeonGreen.copy(alpha = 0.5f),
+                    backgroundColor = Color(0x4010261E)
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = NeonGreen,
+                            modifier = Modifier.size(52.dp),
+                            strokeWidth = 3.5.dp
+                        )
+                        Spacer(Modifier.height(18.dp))
+                        Text(
+                            if (uiState == DbhUiState.CAPTURING) "Capturing Frame…" else "Segmenting Trunk & Computing DBH…",
+                            color = TextPrimary,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Urban Street Trunk Model · Cylinder-Corrected DBH",
+                            color = TextSecondary,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-// ── Helpers ────────────────────────────────────────────────────────────────
+// ── Camera Optics Helper ─────────────────────────────────────────────
 
 private data class PhoneCameraOptics(
     val focalRatioX: Float,
@@ -652,7 +993,6 @@ private data class PhoneCameraOptics(
     }
 }
 
-/** Convert CameraX's unrotated in-memory JPEG into upright JPEG pixels. */
 private fun normalizeCapturedJpeg(image: ImageProxy): ByteArray? = try {
     val buffer = image.planes[0].buffer.duplicate()
     val encoded = ByteArray(buffer.remaining())
@@ -667,81 +1007,8 @@ private fun normalizeCapturedJpeg(image: ImageProxy): ByteArray? = try {
     null
 }
 
-/** Draw corner brackets framing guide (used before first detection arrives) */
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.StaticFramingGuide(
-    w: Float, h: Float, color: Color
-) {
-    val l = w * 0.20f; val r = w * 0.80f
-    val t = h * 0.12f; val b = h * 0.88f
-    val bL = 30f
-    drawLine(color, Offset(l, t), Offset(l + bL, t), 3.5f)
-    drawLine(color, Offset(l, t), Offset(l, t + bL), 3.5f)
-    drawLine(color, Offset(r, t), Offset(r - bL, t), 3.5f)
-    drawLine(color, Offset(r, t), Offset(r, t + bL), 3.5f)
-    drawLine(color, Offset(l, b), Offset(l + bL, b), 3.5f)
-    drawLine(color, Offset(l, b), Offset(l, b - bL), 3.5f)
-    drawLine(color, Offset(r, b), Offset(r - bL, b), 3.5f)
-    drawLine(color, Offset(r, b), Offset(r, b - bL), 3.5f)
-}
-
-/** Convert ImageProxy to Bitmap (RGBA_8888 format, returned from ImageAnalysis) */
-private fun ImageProxy.toRgbaBitmap(): Bitmap? = try {
-    val plane = planes[0]
-    val buffer = plane.buffer.duplicate()
-    val bytes = ByteArray(buffer.remaining())
-    buffer.get(bytes)
-    val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-    bmp.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(bytes))
-    bmp
-} catch (e: Exception) { null }
-
-/** Rotate bitmap to correct phone orientation */
 private fun rotateBitmap(bmp: Bitmap, degrees: Float): Bitmap {
     if (degrees == 0f) return bmp
     val matrix = Matrix().apply { postRotate(degrees) }
     return Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
-}
-
-/** Small HUD chip for detection stats */
-@Composable
-private fun DetectionChip(label: String, value: String, color: Color) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .clip(MaterialTheme.shapes.small)
-            .background(BgDeep.copy(alpha = 0.82f))
-            .border(1.dp, color.copy(alpha = 0.5f), MaterialTheme.shapes.small)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
-    ) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = color, fontSize = 8.sp, letterSpacing = 0.8.sp)
-        Text(value, style = MaterialTheme.typography.labelLarge, color = color, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-    }
-}
-
-@Composable
-private fun TelemetryRow(telemetry: TelemetryFrame) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceEvenly
-    ) {
-        TelemetryChip("POD RANGE", if (telemetry.rangeValid) String.format("%.2f m", telemetry.rangeM) else "Manual", telemetry.rangeValid)
-        TelemetryChip("QUALITY", if (telemetry.rangeQuality > 0) String.format("%.0f%%", telemetry.rangeQuality * 100) else "—", telemetry.rangeQuality > 0)
-        TelemetryChip("MOTION", if (telemetry.motionBelowThreshold) "Steady" else "Moving", telemetry.motionBelowThreshold)
-        TelemetryChip("BAT", if (telemetry.batteryPercent > 0) "${telemetry.batteryPercent}%" else "—", telemetry.batteryPercent > 0)
-    }
-}
-
-@Composable
-private fun TelemetryChip(label: String, value: String, good: Boolean) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .clip(MaterialTheme.shapes.small)
-            .background(BgElevated.copy(alpha = 0.85f))
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-    ) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-        Spacer(Modifier.height(2.dp))
-        Text(value, style = MaterialTheme.typography.labelLarge, color = if (good) SensorGreen else SensorRed, fontWeight = FontWeight.Bold)
-    }
 }

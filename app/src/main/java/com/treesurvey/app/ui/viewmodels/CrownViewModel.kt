@@ -75,6 +75,7 @@ class CrownViewModel(
     fun accept(deviceSerial: String, calibrationId: String, firmware: String, onSaved: () -> Unit = {}) {
         val r = _wizardState.value.result ?: return
         viewModelScope.launch {
+            val loc = com.treesurvey.app.domain.SurveyLocationTracker.currentLocation.value
             localRepository.saveMeasurement(
                 MeasurementEntity(
                     measurementId = UUID.randomUUID().toString(),
@@ -93,7 +94,12 @@ class CrownViewModel(
                     rawAnglesJson = """{"leftDeg":${r.leftAngleDeg},"rightDeg":${r.rightAngleDeg}}""",
                     derivedValueCm = r.crownWidthM * 100f,
                     confidencePercent = 100,
-                    accepted = true
+                    accepted = true,
+                    latitude = loc?.latitude,
+                    longitude = loc?.longitude,
+                    locationAccuracyM = loc?.accuracyM ?: 5f,
+                    locationTimestampMs = loc?.timestampMs ?: System.currentTimeMillis(),
+                    locationSource = loc?.source ?: "auto_gps"
                 )
             )
             CloudSyncManager.requestSync()

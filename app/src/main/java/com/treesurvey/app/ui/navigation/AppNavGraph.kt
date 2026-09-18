@@ -46,7 +46,11 @@ fun AppNavGraph(navController: NavHostController) {
             )
             ConnectScreen(
                 viewModel = vm,
-                onConnected = { navController.navigate(Screen.DeviceCheck.route) },
+                onConnected = {
+                    navController.navigate(Screen.Home.route) {
+                        popUpTo(Screen.Connect.route) { inclusive = true }
+                    }
+                },
                 onBack = { navController.popBackStack() }
             )
         }
@@ -87,31 +91,10 @@ fun AppNavGraph(navController: NavHostController) {
                     com.treesurvey.app.domain.TreeSurveySession.useLatestTree(vm.records.value)
                     navController.navigate(Screen.TreeMeasurement.route)
                 },
-                onNavigateArTrack = { navController.navigate(Screen.ArTreeTrack.route) },
-                onNavigateCalibration = { navController.navigate(Screen.Calibration.route) },
+                onNavigateTwoPoint = { navController.navigate(Screen.TwoPoint.route) },
                 onDisconnect = {
                     navController.navigate(Screen.Connect.route)
                 }
-            )
-        }
-
-        composable(Screen.ArTreeTrack.route) {
-            val vm: ArTreeViewModel = viewModel(
-                factory = ArTreeViewModel.factory(context)
-            )
-            ArTreeTrackingScreen(
-                viewModel = vm,
-                onBack = { navController.popBackStack() }
-            )
-        }
-
-        composable(Screen.Calibration.route) {
-            val vm: CalibrationViewModel = viewModel(
-                factory = CalibrationViewModel.factory(context)
-            )
-            CalibrationScreen(
-                viewModel = vm,
-                onBack = { navController.popBackStack() }
             )
         }
 
@@ -194,12 +177,28 @@ fun AppNavGraph(navController: NavHostController) {
             TreeMeasurementScreen(records, treeId,
                 onHeight = { navController.navigate(Screen.Height.route) },
                 onCrown = { navController.navigate(Screen.Crown.route) },
+                onDbh = { navController.navigate(Screen.Dbh.route) },
+                onTwoPoint = { navController.navigate(Screen.TwoPoint.route) },
                 onBack = { navController.popBackStack() })
         }
 
+        composable(Screen.TwoPoint.route) {
+            val vm: TwoPointViewModel = viewModel(
+                factory = TwoPointViewModel.factory(context)
+            )
+            TwoPointDistanceScreen(
+                viewModel = vm,
+                onAccept = {
+                    navController.navigate(Screen.TreeMeasurement.route) {
+                        popUpTo(Screen.TreeMeasurement.route) { inclusive = true }
+                    }
+                },
+                onBack = { navController.popBackStack() }
+            )
+        }
+
         composable(Screen.ProfileSettings.route) {
-            ProfileSettingsScreen(onBack = { navController.popBackStack() },
-                onManualCalibration = { navController.navigate(Screen.Calibration.route) })
+            ProfileSettingsScreen(onBack = { navController.popBackStack() })
         }
     }
 }

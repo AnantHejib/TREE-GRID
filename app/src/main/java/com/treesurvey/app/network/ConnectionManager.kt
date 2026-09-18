@@ -34,6 +34,72 @@ class ConnectionManager(private val context: Context) {
 
     val telemetryStore: TelemetryStore = TelemetryStore.instance
 
+    init {
+        startUsbAutoWatcher()
+    }
+
+    private fun startUsbAutoWatcher() {
+        scope.launch {
+            while (true) {
+                try {
+                    val attached = isUsbDeviceAttached()
+                    if (attached && _appState.value == AppState.DISCONNECTED) {
+                        Log.i(TAG, "TreePod USB hardware detected! Auto-connecting...")
+                        connectUsb()
+                    } else if (!attached && podClient is UsbPodClient && _appState.value != AppState.DISCONNECTED) {
+                        Log.i(TAG, "TreePod USB device detached. Disconnecting...")
+                        disconnect()
+                    }
+                } catch (e: Exception) {
+                    Log.d(TAG, "USB auto-watcher loop: ${e.message}")
+                }
+                delay(1200)
+            }
+        }
+    }
+
+    /**
+     * Connect directly to TreePod hardware via USB-C OTG Cable.
+     * No Wi-Fi, IP, or network switching required.
+     */
+    suspend fun connectUsb() {
+        if (_appState.value == AppState.CONNECTING) return
+        try {
+            telemetryJob?.cancel()
+            try { podClient?.disconnect() } catch (_: Exception) {}
+
+            _appState.value = AppState.CONNECTING
+            _errorMessage.value = null
+            telemetryStore.clear()
+
+            Log.i(TAG, "Connecting to TreePod via USB OTG Cable...")
+            val client = UsbPodClient(context)
+            podClient = client
+
+            val handshake = client.connect("TREEPOD-USB")
+            _handshake.value = handshake
+            _appState.value = AppState.READY
+
+            telemetryJob = scope.launch {
+                try {
+                    client.streamTelemetry(telemetryStore)
+                } catch (e: CancellationException) {
+                    Log.d(TAG, "USB Telemetry stream cancelled")
+                } catch (e: Exception) {
+                    Log.e(TAG, "USB Telemetry stream error", e)
+                    _appState.value = AppState.ERROR
+                    _errorMessage.value = "USB disconnected: ${e.message}"
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "USB connection failed", e)
+            _appState.value = AppState.ERROR
+            _errorMessage.value = e.message ?: "USB connection failed"
+        }
+    }
+
+    fun isUsbDeviceAttached(): Boolean = UsbPodClient.isUsbConnected(context)
+
     /**
      * Connect to the pod over the given SSID.
      * @param ssid The pod's Wi-Fi SSID. Null uses demo/mock mode.
@@ -106,6 +172,30 @@ class ConnectionManager(private val context: Context) {
 
     suspend fun triggerAndDownloadJpeg(measurementId: String): ByteArray {
         return podClient?.triggerAndDownloadJpeg(measurementId) ?: ByteArray(0)
+    }
+
+    suspend fun savePoint(point: Int): Boolean {
+        return podClient?.savePoint(point) ?: false
+    }
+
+    suspend fun resetPoints(): Boolean {
+        return podClient?.resetPoints() ?: false
+    }
+
+    suspend fun zeroYaw(): Boolean {
+        return podClient?.zeroYaw() ?: false
+    }
+
+    suspend fun zeroLevel(): Boolean {
+        return podClient?.zeroLevel() ?: false
+    }
+
+    suspend fun startCalibWizard(): Boolean {
+        return podClient?.startCalibWizard() ?: false
+    }
+
+    suspend fun abortCalibWizard(): Boolean {
+        return podClient?.abortCalibWizard() ?: false
     }
 
     suspend fun disconnect() {
